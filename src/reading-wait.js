@@ -1,6 +1,6 @@
 'use strict';
 
-const SHOW_MS = 8000, RETRY_MS = 15000;
+const SHOW_MS = 8000, RETRY_MS = 15000, LONG_REQUEST_MS = 60000;
 const MANUAL_RETRY = Symbol('retry-current-audio-part');
 const supportedEngine = engine => ['mimo-tts','openrouter-tts','azure-speech'].includes(engine);
 
@@ -34,7 +34,7 @@ class ReadingWait {
     this.end(this.target, false);
     this.target = { key, last:this.now(), ms:0, paused:!!this.plugin.pauseRequested,
       times:{preparing:0,response:0,receiving:0,finishing:0,backoff:0,limited:0,cancelling:0},
-      attempts:this.requests.get(key)?.attempt || 0, manual:0 };
+      attempts:this.requests.get(key)?.attempt || 0, attemptStartMs:0, manual:0 };
     this.arm();
     return this.target;
   }
@@ -72,9 +72,14 @@ class ReadingWait {
   attempt(key, attempt, manualUsed) {
     if (typeof key !== 'string' || !this.plugin.isActive(this.session)) return null;
     this.account();
-    const rec = {key,attempt,manualUsed,stage:'response',activity:this.now(),cancel:null};
+    const rec = {key,attempt,manualUsed,stage:'response',activity:this.now(),hasData:false,cancel:null};
     this.requests.set(key,rec);
-    if (this.target?.key === key) this.target.attempts = attempt;
+    if (this.target?.key === key) {
+      this.target.attempts = attempt;
+      // Foreground wait for this attempt excludes prefetch, prior attempts and pauses.
+      this.target.attemptStartMs = this.target.ms;
+      this.target.ticket = null;
+    }
     return rec;
   }
   mark(rec, stage) {
@@ -91,12 +96,26 @@ class ReadingWait {
     if (!t || t.paused || this.plugin.pauseRequested || !this.currentKey(t.key)) return null;
     this.account();
     if (t.ms < SHOW_MS) return null;
-    const rec = this.requests.get(t.key), stage = this.stage();
-    const retry = rec?.cancel && !rec.manualUsed && (stage === 'response' || stage === 'receiving')
-      && t.ms >= RETRY_MS && this.now() - rec.activity >= RETRY_MS
-      && !(this.session.preparationPool?.cooldownUntil > this.now());
-    if (retry && t.ticket?.request !== rec) t.ticket = {request:rec};
-    return {stage,seconds:Math.floor(t.ms/1000),attempt:rec?.attempt || 0,ticket:retry ? t.ticket : null};
+    const rec = this.requests.get(t.key), stage = this.stage(), now = this.now();
+    const idleMs = rec ? Math.max(0, now - rec.activity) : 0;
+    const idleRemaining = Math.max(0, RETRY_MS - t.ms, RETRY_MS - idleMs);
+    const longRemaining = Math.max(0, LONG_REQUEST_MS - (t.ms - t.attemptStartMs));
+    let retryState = stage;
+    if (stage === 'limited' || this.session.preparationPool?.cooldownUntil > now) retryState = 'limited';
+    else if (stage !== 'cancelling' && rec?.manualUsed) retryState = 'used';
+    else if (stage === 'response' || stage === 'receiving') {
+      if (typeof rec?.cancel !== 'function') retryState = 'unavailable';
+      else if (!idleRemaining) retryState = 'stalled';
+      else if (!longRemaining) retryState = 'slow';
+      else retryState = longRemaining <= idleRemaining ? 'waiting-long' : 'waiting';
+    }
+    if (retryState !== 'stalled' && retryState !== 'slow') t.ticket = null;
+    else if (t.ticket?.request !== rec || (longRemaining > 0 && t.ticket.activity !== rec.activity)) {
+      t.ticket = {request:rec,activity:rec.activity};
+    }
+    return {stage,seconds:Math.floor(t.ms/1000),attempt:rec?.attempt || 0,hasData:!!rec?.hasData,
+      idleSeconds:Math.floor(idleMs/1000),retryState,retryIn:Math.ceil(Math.min(idleRemaining,longRemaining)/1000),
+      ticket:t.ticket || null};
   }
   retry(ticket) {
     if (!ticket || this.view()?.ticket !== ticket) return false;

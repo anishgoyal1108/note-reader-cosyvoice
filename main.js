@@ -15278,7 +15278,7 @@ var require_reading_wait_ui = __commonJS({
       const stages = {
         preparing: ["Preparing audio", "\u6B63\u5728\u51C6\u5907\u97F3\u9891"],
         response: ["Waiting for the speech service", "\u6B63\u5728\u7B49\u5F85\u8BED\u97F3\u63A5\u53E3\u8FD4\u56DE"],
-        receiving: ["Receiving audio", "\u6B63\u5728\u63A5\u6536\u97F3\u9891"],
+        receiving: model.hasData === false ? ["Waiting for the first response data", "\u6B63\u5728\u7B49\u5F85\u9996\u6279\u6570\u636E"] : ["Receiving response data", "\u6B63\u5728\u63A5\u6536\u54CD\u5E94\u6570\u636E"],
         finishing: ["Processing response", "\u6B63\u5728\u5904\u7406\u8FD4\u56DE\u7ED3\u679C"],
         backoff: ["Waiting to retry", "\u6B63\u5728\u7B49\u5F85\u81EA\u52A8\u91CD\u8BD5"],
         limited: ["Waiting for the rate limit to clear", "\u6B63\u5728\u7B49\u5F85\u63A5\u53E3\u89E3\u9664\u9650\u6D41"],
@@ -15289,6 +15289,22 @@ var require_reading_wait_ui = __commonJS({
       if (model.attempt > 1 && ["response", "receiving"].includes(model.stage))
         label += t(" (attempt {n})", "\uFF08\u7B2C {n} \u6B21\u8BF7\u6C42\uFF09").replace("{n}", model.attempt);
       return label + t(" \xB7 {s}s elapsed", " \xB7 \u5DF2\u7B49 {s} \u79D2").replace("{s}", model.seconds);
+    }
+    var RETRY_HINTS = {
+      waiting: ["If no more data arrives, retry in {n}s", "\u82E5\u65E0\u65B0\u6570\u636E\uFF0C{n} \u79D2\u540E\u53EF\u91CD\u8BD5"],
+      "waiting-long": ["Retry available in {n}s even if data keeps arriving", "\u5373\u4F7F\u4ECD\u6709\u6570\u636E\u4F20\u5165\uFF0C{n} \u79D2\u540E\u4E5F\u53EF\u91CD\u8BD5"],
+      stalled: ["No request progress for {idle}s", "\u5DF2\u8FDE\u7EED {idle} \u79D2\u65E0\u65B0\u8FDB\u5C55"],
+      slow: ["This request has waited a minute; retrying discards received data", "\u672C\u6B21\u8BF7\u6C42\u5DF2\u7B49\u6EE1 60 \u79D2\uFF1B\u91CD\u8BD5\u4F1A\u653E\u5F03\u5DF2\u6536\u6570\u636E"],
+      used: ["Already retried this part manually", "\u672C\u6BB5\u5DF2\u624B\u52A8\u91CD\u8BD5\u4E00\u6B21"],
+      limited: ["Retry is unavailable during a rate limit", "\u9650\u6D41\u671F\u95F4\u4E0D\u80FD\u91CD\u8BD5"],
+      backoff: ["An automatic retry is pending", "\u5373\u5C06\u81EA\u52A8\u91CD\u8BD5"],
+      finishing: ["Processing the response; retry is unavailable", "\u6B63\u5728\u5904\u7406\u54CD\u5E94\uFF0C\u6682\u4E0D\u80FD\u91CD\u8BD5"],
+      cancelling: ["Waiting for the original connection to close", "\u6B63\u5728\u7B49\u5F85\u539F\u8FDE\u63A5\u5173\u95ED"],
+      preparing: ["No active network request to retry yet", "\u6682\u65E0\u53EF\u91CD\u8BD5\u7684\u7F51\u7EDC\u8BF7\u6C42"]
+    };
+    function retryHint(model, lang) {
+      const words = RETRY_HINTS[model.retryState] || ["No request can be retried right now", "\u5F53\u524D\u6CA1\u6709\u53EF\u91CD\u8BD5\u7684\u8BF7\u6C42"];
+      return translate(lang, ...words).replace("{n}", model.retryIn).replace("{idle}", model.idleSeconds);
     }
     function renderReadingWait2(plugin, parent, root, model, setIcon2, compact2 = false) {
       if (!model || !parent?.ownerDocument) {
@@ -15309,22 +15325,28 @@ var require_reading_wait_ui = __commonJS({
         setIcon2(icon, "rotate-cw");
         const caption = doc.createElement("span");
         button2.append(icon, caption);
+        const hint2 = doc.createElement("span");
+        hint2.className = "note-reader-retry-hint";
+        hint2.hidden = compact2;
         if (compact2) caption.hidden = true;
         button2.addEventListener("click", () => {
           if (!button2.disabled) plugin.confirmReadingRetry?.(root.retryTicket);
         });
-        root.append(label2, button2);
+        root.append(label2, button2, hint2);
         parent.append(root);
       }
-      const lang = plugin.settings.settingsLanguage, [label, button] = root.children;
+      const lang = plugin.settings.settingsLanguage, [label, button, hint] = root.children;
       const name = translate(lang, "Retry current part", "\u91CD\u8BD5\u5F53\u524D\u6BB5");
       const text = waitLabel(model, lang);
       if (label.textContent !== text) label.textContent = text;
       root.retryTicket = model.ticket;
-      button.hidden = button.disabled = !model.ticket;
+      button.disabled = !model.ticket;
       if (button.lastElementChild.textContent !== name) button.lastElementChild.textContent = name;
+      const detail = retryHint(model, lang);
+      if (hint.textContent !== detail) hint.textContent = detail;
       button.setAttribute("aria-label", name);
-      button.title = name;
+      button.setAttribute("aria-description", detail);
+      if (compact2) label.title = detail;
       return root;
     }
     module2.exports = { renderReadingWait: renderReadingWait2, waitLabel };
@@ -42511,6 +42533,7 @@ var require_reading_wait = __commonJS({
     "use strict";
     var SHOW_MS = 8e3;
     var RETRY_MS = 15e3;
+    var LONG_REQUEST_MS = 6e4;
     var MANUAL_RETRY2 = Symbol("retry-current-audio-part");
     var supportedEngine = (engine) => ["mimo-tts", "openrouter-tts", "azure-speech"].includes(engine);
     var ReadingWait2 = class {
@@ -42551,6 +42574,7 @@ var require_reading_wait = __commonJS({
           paused: !!this.plugin.pauseRequested,
           times: { preparing: 0, response: 0, receiving: 0, finishing: 0, backoff: 0, limited: 0, cancelling: 0 },
           attempts: this.requests.get(key)?.attempt || 0,
+          attemptStartMs: 0,
           manual: 0
         };
         this.arm();
@@ -42602,9 +42626,13 @@ var require_reading_wait = __commonJS({
       attempt(key, attempt, manualUsed) {
         if (typeof key !== "string" || !this.plugin.isActive(this.session)) return null;
         this.account();
-        const rec = { key, attempt, manualUsed, stage: "response", activity: this.now(), cancel: null };
+        const rec = { key, attempt, manualUsed, stage: "response", activity: this.now(), hasData: false, cancel: null };
         this.requests.set(key, rec);
-        if (this.target?.key === key) this.target.attempts = attempt;
+        if (this.target?.key === key) {
+          this.target.attempts = attempt;
+          this.target.attemptStartMs = this.target.ms;
+          this.target.ticket = null;
+        }
         return rec;
       }
       mark(rec, stage) {
@@ -42625,10 +42653,33 @@ var require_reading_wait = __commonJS({
         if (!t || t.paused || this.plugin.pauseRequested || !this.currentKey(t.key)) return null;
         this.account();
         if (t.ms < SHOW_MS) return null;
-        const rec = this.requests.get(t.key), stage = this.stage();
-        const retry = rec?.cancel && !rec.manualUsed && (stage === "response" || stage === "receiving") && t.ms >= RETRY_MS && this.now() - rec.activity >= RETRY_MS && !(this.session.preparationPool?.cooldownUntil > this.now());
-        if (retry && t.ticket?.request !== rec) t.ticket = { request: rec };
-        return { stage, seconds: Math.floor(t.ms / 1e3), attempt: rec?.attempt || 0, ticket: retry ? t.ticket : null };
+        const rec = this.requests.get(t.key), stage = this.stage(), now = this.now();
+        const idleMs = rec ? Math.max(0, now - rec.activity) : 0;
+        const idleRemaining = Math.max(0, RETRY_MS - t.ms, RETRY_MS - idleMs);
+        const longRemaining = Math.max(0, LONG_REQUEST_MS - (t.ms - t.attemptStartMs));
+        let retryState = stage;
+        if (stage === "limited" || this.session.preparationPool?.cooldownUntil > now) retryState = "limited";
+        else if (stage !== "cancelling" && rec?.manualUsed) retryState = "used";
+        else if (stage === "response" || stage === "receiving") {
+          if (typeof rec?.cancel !== "function") retryState = "unavailable";
+          else if (!idleRemaining) retryState = "stalled";
+          else if (!longRemaining) retryState = "slow";
+          else retryState = longRemaining <= idleRemaining ? "waiting-long" : "waiting";
+        }
+        if (retryState !== "stalled" && retryState !== "slow") t.ticket = null;
+        else if (t.ticket?.request !== rec || longRemaining > 0 && t.ticket.activity !== rec.activity) {
+          t.ticket = { request: rec, activity: rec.activity };
+        }
+        return {
+          stage,
+          seconds: Math.floor(t.ms / 1e3),
+          attempt: rec?.attempt || 0,
+          hasData: !!rec?.hasData,
+          idleSeconds: Math.floor(idleMs / 1e3),
+          retryState,
+          retryIn: Math.ceil(Math.min(idleRemaining, longRemaining) / 1e3),
+          ticket: t.ticket || null
+        };
       }
       retry(ticket) {
         if (!ticket || this.view()?.ticket !== ticket) return false;
@@ -46581,14 +46632,18 @@ var CosyVoiceReaderPlugin = class extends Plugin {
   }
   confirmReadingRetry(ticket) {
     const wait = this.activeSession?.readingWait;
-    if (!ticket || wait?.view()?.ticket !== ticket) return false;
+    if (!ticket) return false;
+    if (wait?.view()?.ticket !== ticket) {
+      this.refreshWaitControls();
+      return false;
+    }
     const t = (en, zh) => translateInterface(this.settings.settingsLanguage, en, zh);
     new SettingsConfirmModal(
       this,
       t("Retry current audio part?", "\u91CD\u8BD5\u5F53\u524D\u6717\u8BFB\u6BB5\uFF1F"),
       t(
-        "This cancels the local request and resends only the current audio part. A paid service may still charge for the first request.",
-        "\u5C06\u53D6\u6D88\u672C\u673A\u5F53\u524D\u8BF7\u6C42\uFF0C\u53EA\u91CD\u65B0\u53D1\u9001\u6B63\u5728\u7B49\u5F85\u7684\u8FD9\u4EFD\u97F3\u9891\u6587\u5B57\u3002\u6536\u8D39\u63A5\u53E3\u53EF\u80FD\u4ECD\u4F1A\u5BF9\u539F\u8BF7\u6C42\u8BA1\u8D39\u3002"
+        "This closes the current connection, discards any data already received, and requests only this audio part again. A retry may not be faster. A paid service may charge for both requests.",
+        "\u5C06\u5173\u95ED\u5F53\u524D\u8FDE\u63A5\uFF0C\u653E\u5F03\u5DF2\u6536\u5230\u7684\u6570\u636E\uFF0C\u53EA\u91CD\u65B0\u8BF7\u6C42\u5F53\u524D\u8FD9\u4EFD\u97F3\u9891\u3002\u91CD\u8BD5\u4E0D\u4E00\u5B9A\u66F4\u5FEB\uFF1B\u82E5\u4F7F\u7528\u6536\u8D39\u63A5\u53E3\uFF0C\u4E24\u6B21\u8BF7\u6C42\u90FD\u53EF\u80FD\u8BA1\u8D39\u3002"
       ),
       () => {
         if (!wait.retry(ticket)) new Notice(t("This request is no longer waiting; nothing was resent.", "\u5F53\u524D\u8BF7\u6C42\u5DF2\u7ED3\u675F\u6216\u53D1\u751F\u53D8\u5316\uFF0C\u6CA1\u6709\u91CD\u65B0\u53D1\u9001\u3002"));
@@ -49616,10 +49671,13 @@ ${embed}
         const chunks = [];
         let totalBytes = 0, bodyEnded = false;
         response.on("data", (chunk) => {
-          if (settled || manualError) {
+          if (settled || manualError || !chunk.length) {
             return;
           }
-          if (waitAttempt) waitAttempt.activity = wait.now();
+          if (waitAttempt) {
+            waitAttempt.activity = wait.now();
+            waitAttempt.hasData = true;
+          }
           totalBytes += chunk.length;
           if (totalBytes > REMOTE_TTS_MAX_AUDIO_BYTES) {
             finish(reject, new Error(`${serviceLabel} response exceeded the 20 MB safety limit.`));

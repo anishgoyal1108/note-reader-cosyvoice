@@ -58,20 +58,39 @@ test('a stale prompt, an unrelated prefetch, a recent download or a provider coo
   f.wait.dispose();assert.equal(f.timers.size,0);
 });
 
-test('the wait row keeps keyboard focus on updates and disappears when audio is ready',()=>{
+test('the wait row shows a labelled, disabled retry with a reason before it becomes actionable',()=>{
   const {JSDOM}=require('jsdom'),dom=new JSDOM('<section></section>'),parent=dom.window.document.querySelector('section');
   const clicked=[],p={settings:{settingsLanguage:'chinese'},confirmReadingRetry:k=>clicked.push(k)};
-  const token={},base={stage:'response',attempt:1,seconds:16,ticket:token};
-  const row=renderReadingWait(p,parent,null,base,()=>{}),button=row.querySelector('button');button.focus();
+  const token={},base={stage:'response',attempt:1,seconds:16,ticket:token,retryState:'stalled',idleSeconds:16};
+  const row=renderReadingWait(p,parent,null,{...base,stage:'receiving',seconds:9,ticket:null,retryState:'waiting',retryIn:12,hasData:true},()=>{});
+  const button=row.querySelector('button');
+  assert.equal(button.hidden,false);assert.equal(button.disabled,true);
+  assert.equal(button.textContent,'重试当前段');assert.match(row.textContent,/12 秒/);
+  button.click();assert.deepEqual(clicked,[]);
+  renderReadingWait(p,parent,row,base,()=>{});assert.equal(button.disabled,false);button.focus();
   assert.equal(renderReadingWait(p,parent,row,{...base,seconds:17},()=>{}),row);
   assert.equal(dom.window.document.activeElement,button);button.click();assert.deepEqual(clicked,[token]);
   assert.match(row.textContent,/语音接口返回.*17 秒/);
-  renderReadingWait(p,parent,row,{...base,stage:'limited',ticket:null},()=>{});assert.ok(button.disabled&&button.hidden);
+  renderReadingWait(p,parent,row,{...base,stage:'limited',retryState:'limited',ticket:null},()=>{});
+  assert.equal(button.hidden,false);assert.equal(button.disabled,true);assert.match(button.getAttribute('aria-description'),/限流/);
+  button.click();assert.deepEqual(clicked,[token]);
   assert.equal(renderReadingWait(p,parent,row,null,()=>{}),null);assert.equal(parent.children.length,0);dom.window.close();
 });
 
+test('only nonempty body data restarts the no-progress clock and the visible countdown',()=>transportCase(async f=>{
+  const key='1:0';f.wait.begin(key);const op=f.start(key,'one'),res=f.reply(f.requests[0]);
+  f.advance(8000);let model=f.wait.view();
+  assert.equal(model.hasData,false);assert.match(waitLabel(model,'chinese'),/首批数据/);
+  res.emit('data',Buffer.from('sample'));f.advance(11000);
+  model=f.wait.view();assert.equal(model.hasData,true);assert.equal(model.seconds,19);
+  assert.equal(model.retryState,'waiting');assert.equal(model.idleSeconds,11);assert.equal(model.retryIn,4);
+  assert.equal(model.ticket,null);res.emit('data',Buffer.alloc(0));f.advance(4000);
+  model=f.wait.view();assert.equal(model.retryState,'stalled');assert.ok(model.ticket);
+  assert.equal(f.requests.length,1);res.complete=true;res.emit('end');await op;
+}));
+
 async function transportCase(action) {
-  const {plugin,pluginClass,dom}=settingsFixture('english','mimo-tts'),f=fixture(plugin),requests=[];
+  const {plugin,pluginClass,dom,modals}=settingsFixture('english','mimo-tts'),f=fixture(plugin),requests=[];
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'cozy-wait-test-')), original=https.request;
   plugin.requestRemoteAudioOnce=pluginClass.prototype.requestRemoteAudioOnce;
   plugin.readerState={phase:'playing'};
@@ -90,9 +109,66 @@ async function transportCase(action) {
       res.destroy=()=>{res.emit('close');};r.respond(res);return res;
     };
     const success=r=>{const res=reply(r);res.emit('data',Buffer.from('public audio'));res.complete=true;res.emit('end');res.emit('close');r.emit('close');};
-    await action({...f,pluginClass,requests,start,reply,success,dir});
+    await action({...f,pluginClass,requests,start,reply,success,dir,dom,modals});
   }finally{https.request=original;f.wait.dispose();dom.window.close();for(const n of await fs.readdir(dir))await fs.unlink(path.join(dir,n));await fs.rmdir(dir);}
 }
+
+test('a trickling response at 97s offers a visible retry but sends nothing until confirmed and closed',()=>transportCase(async f=>{
+  const key='0:0',t=f.wait.begin(key),op=f.start(key,'one'),first=f.requests[0],res=f.reply(first);
+  f.plugin.settings.settingsLanguage='chinese';
+  f.plugin.confirmReadingRetry=f.pluginClass.prototype.confirmReadingRetry;
+  f.plugin.runUserAction=(_label,action)=>action();
+  const data=()=>res.emit('data',Buffer.from('sample'));
+  for(let i=0;i<5;i++){f.advance(11000);data();}
+  f.advance(4999);assert.equal(f.wait.view().retryState,'waiting-long');assert.equal(f.wait.view().retryIn,1);
+  assert.equal(f.wait.view().ticket,null);
+  f.advance(1);const ticket=f.wait.view().ticket;assert.ok(ticket);assert.equal(f.wait.view().retryState,'slow');
+  for(let i=0;i<3;i++){f.advance(11000);data();}
+  f.advance(4000);data();
+  const model=f.wait.view();assert.equal(model.seconds,97);assert.equal(model.idleSeconds,0);
+  assert.equal(model.ticket,ticket);assert.equal(f.requests.length,1);
+  const row=renderReadingWait(f.plugin,f.dom.window.document.body,null,model,()=>{}),button=row.querySelector('button');
+  assert.ok(!button.disabled && !button.hidden);assert.match(row.textContent,/重试当前段.*60 秒/);
+  button.click();let modal=f.modals.at(-1);assert.match(modal.contentEl.textContent,/放弃已收到的数据.*计费/);
+  modal.contentEl.querySelector('button').click();assert.equal(first.destroyed,false);assert.equal(f.requests.length,1);
+  button.click();modal=f.modals.at(-1);
+  modal.contentEl.querySelectorAll('button')[1].click();assert.equal(first.destroyed,true);
+  await tick();assert.equal(f.requests.length,1);
+  first.emit('close');await tick();assert.equal(f.requests.length,2);assert.equal(f.requests[1].body,first.body);
+  f.advance(97000);assert.equal(f.wait.view().retryState,'used');assert.equal(f.wait.view().ticket,null);
+  f.success(f.requests[1]);await op;f.wait.end(t,true);assert.equal(f.timings.snapshot().longWaits[0].manualRetries,1);
+}));
+
+test('the one-minute threshold excludes prefetch, previous attempts and pauses, and never overrides cooldown or local processing',()=>{
+  const f=fixture(),key='2:0',old=f.wait.attempt(key,1,false);old.cancel=()=>true;
+  f.advance(100000);f.wait.begin(key);f.advance(10000);f.wait.mark(old,'receiving');
+  assert.equal(f.wait.view().ticket,null);
+  f.advance(23000);f.plugin.pauseRequested=true;f.wait.pause(true);
+  f.advance(120000);f.wait.mark(old,'receiving');f.plugin.pauseRequested=false;f.wait.pause(false);
+  assert.equal(f.wait.view().seconds,33);assert.equal(f.wait.view().ticket,null);
+  f.wait.mark(old,'backoff');f.advance(40000);assert.equal(f.wait.view().retryState,'backoff');
+  const next=f.wait.attempt(key,2,false);next.cancel=()=>true;assert.equal(f.wait.view().ticket,null);
+  for(let i=0;i<5;i++){f.advance(11000);f.wait.mark(next,'receiving');}
+  f.advance(4999);assert.equal(f.wait.view().seconds,132);assert.equal(f.wait.view().ticket,null);
+  f.advance(1);const ticket=f.wait.view().ticket;assert.ok(ticket);assert.equal(f.wait.view().retryState,'slow');
+  f.session.preparationPool.cooldownUntil=f.wait.now()+1000;assert.equal(f.wait.view().retryState,'limited');
+  assert.equal(f.wait.retry(ticket),false);f.advance(1000);
+  f.wait.mark(next,'finishing');assert.equal(f.wait.view().retryState,'finishing');assert.equal(f.wait.view().ticket,null);
+  f.wait.forget(next);assert.equal(f.wait.view().retryState,'preparing');f.wait.dispose();
+});
+
+test('a completed transfer cannot be restarted by an open confirmation or an outdated button',()=>transportCase(async f=>{
+  const key='3:0',t=f.wait.begin(key),op=f.start(key,'one');
+  f.plugin.confirmReadingRetry=f.pluginClass.prototype.confirmReadingRetry;
+  f.plugin.runUserAction=(_label,action)=>action();
+  f.advance(15000);const ticket=f.wait.view().ticket;
+  assert.equal(f.plugin.confirmReadingRetry(ticket),true);
+  const modal=f.modals.at(-1),count=f.modals.length;
+  f.success(f.requests[0]);await op;f.wait.end(t,true);
+  modal.contentEl.querySelectorAll('button')[1].click();await tick();
+  assert.equal(f.plugin.confirmReadingRetry(ticket),false);
+  assert.equal(f.modals.length,count);assert.equal(f.requests.length,1);
+}));
 
 test('manual retry closes just the foreground socket before replaying the identical part once',()=>transportCase(async f=>{
   f.wait.begin('4:1');const active=f.start('4:1','one'),bg=f.start('4:2','two');

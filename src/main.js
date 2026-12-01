@@ -3187,11 +3187,12 @@ class CosyVoiceReaderPlugin extends Plugin {
 
   confirmReadingRetry(ticket) {
     const wait = this.activeSession?.readingWait;
-    if (!ticket || wait?.view()?.ticket !== ticket) return false;
+    if (!ticket) return false;
+    if (wait?.view()?.ticket !== ticket) { this.refreshWaitControls(); return false; }
     const t = (en,zh)=>translateInterface(this.settings.settingsLanguage,en,zh);
     new SettingsConfirmModal(this,t('Retry current audio part?','重试当前朗读段？'),
-      t('This cancels the local request and resends only the current audio part. A paid service may still charge for the first request.',
-        '将取消本机当前请求，只重新发送正在等待的这份音频文字。收费接口可能仍会对原请求计费。'),()=>{
+      t('This closes the current connection, discards any data already received, and requests only this audio part again. A retry may not be faster. A paid service may charge for both requests.',
+        '将关闭当前连接，放弃已收到的数据，只重新请求当前这份音频。重试不一定更快；若使用收费接口，两次请求都可能计费。'),()=>{
         if (!wait.retry(ticket)) new Notice(t('This request is no longer waiting; nothing was resent.','当前请求已结束或发生变化，没有重新发送。'));
       },'Retry current audio part').open();
     return true;
@@ -6438,10 +6439,10 @@ class CosyVoiceReaderPlugin extends Plugin {
         const chunks = [];
         let totalBytes = 0, bodyEnded = false;
         response.on('data', (chunk) => {
-          if (settled || manualError) {
+          if (settled || manualError || !chunk.length) {
             return;
           }
-          if (waitAttempt) waitAttempt.activity = wait.now();
+          if (waitAttempt) { waitAttempt.activity = wait.now(); waitAttempt.hasData = true; }
           totalBytes += chunk.length;
           if (totalBytes > REMOTE_TTS_MAX_AUDIO_BYTES) {
             finish(reject, new Error(`${serviceLabel} response exceeded the 20 MB safety limit.`));

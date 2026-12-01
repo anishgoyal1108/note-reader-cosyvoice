@@ -873,7 +873,9 @@
 .note-reader-buffering-hint svg { width: 16px; height: 16px; }
 .note-reader-long-wait { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; color: var(--text-muted); font-size: var(--font-ui-small); }
 .note-reader-long-wait > [role="timer"] { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.note-reader-long-wait button { display: inline-flex; gap: 4px; align-items: center; height: auto; min-height: 22px; padding: 2px 5px; box-shadow: none; }
+.note-reader-long-wait button { display: inline-flex; flex: none; gap: 4px; align-items: center; height: auto; min-height: 22px; padding: 2px 5px; white-space: nowrap; box-shadow: none; }
+.note-reader-long-wait button:disabled { opacity: 0.65; }
+.note-reader-retry-hint { min-width: 0; overflow-wrap: anywhere; }
 .note-reader-long-wait button svg { width: 14px; height: 14px; }
 .note-reader-long-wait [hidden], .note-reader-buffering-hint[hidden] { display: none; }
 .note-reader-native-controls button[aria-pressed="true"], .note-reader-progress-heading button[aria-pressed="true"] { color: var(--interactive-accent); background: var(--background-modifier-hover); }
