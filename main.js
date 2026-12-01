@@ -429,6 +429,17 @@ var require_preparation_pool = __commonJS({
           if (!Number.isFinite(sample[key]) || sample[key] < 0) return;
           row[key] = Math.round(sample[key]);
         }
+        if (["mimo-tts", "openrouter-tts", "azure-speech"].includes(sample.engine)) row.engine = sample.engine;
+        if (["on-demand", "balanced", "continuous"].includes(sample.mode)) row.mode = sample.mode;
+        if (sample.transfer) {
+          const data = {};
+          for (const key of ["attempt", "firstDataMs", "receivedBytes", "maxBetweenDataMs"]) {
+            const value = sample.transfer[key];
+            if (value === null && ["firstDataMs", "maxBetweenDataMs"].includes(key)) data[key] = null;
+            else if (Number.isFinite(value) && value >= 0) data[key] = Math.round(value);
+          }
+          row.transfer = data;
+        }
         this.longWaits.push(row);
         if (this.longWaits.length > 8) this.longWaits.shift();
       }
@@ -459,7 +470,7 @@ var require_preparation_pool = __commonJS({
           window: 128,
           counts: { ...this.counts },
           timings,
-          ...this.longWaits?.length ? { longWaits: this.longWaits.map((row) => ({ ...row })) } : {}
+          ...this.longWaits?.length ? { longWaits: this.longWaits.map((row) => row.transfer ? { ...row, transfer: { ...row.transfer } } : { ...row }) } : {}
         };
       }
     };
@@ -1230,6 +1241,7 @@ var require_engine_setup = __commonJS({
   "src/engine-setup.js"(exports2, module2) {
     "use strict";
     function methodFor(engine, mobile = false) {
+      if (engine === "unconfigured") return "unconfigured";
       if (engine === (mobile ? "system" : "system-tts")) return "system";
       if (engine === (mobile ? "remote-cosyvoice" : "local-cosyvoice")) return "local";
       return "online";
@@ -1275,13 +1287,24 @@ var require_engine_setup = __commonJS({
       }[engine]);
       const localReady = mobile ? settings.remoteConsent && settings.remoteEndpoint : labels.localReady;
       const systemReady = mobile ? Boolean(globalThis.speechSynthesis?.getVoices?.().length) : Boolean(plugin.systemVoicesReady && plugin.systemVoices?.length);
+      const systemAvailable = labels.systemAvailable !== false;
       const ready = method === "system" ? systemReady : method === "local" ? localReady : onlineReady;
       const start = disclosure2(parent, t("Quick start", "\u5FEB\u901F\u5F00\u59CB"), !tab.setupCompleted && !ready);
       tab.quickStart = start;
-      new Setting(start).setName(t("System speech", "\u7CFB\u7EDF\u8BED\u97F3")).setDesc(t("No API key required. Uses available device voices; voice quality and availability vary.", "\u65E0\u9700 API \u5BC6\u94A5\uFF0C\u4F7F\u7528\u8BBE\u5907\u53EF\u7528\u97F3\u8272\uFF1B\u97F3\u8D28\u548C\u53EF\u7528\u6027\u56E0\u8BBE\u5907\u800C\u5F02\u3002")).addButton((button) => control(button).setButtonText(t("Use system speech", "\u4F7F\u7528\u7CFB\u7EDF\u8BED\u97F3")).onClick(() => change(mobile ? "system" : "system-tts")));
-      new Setting(parent).setName(t("Reading method", "\u6717\u8BFB\u65B9\u5F0F")).setDesc(method === "system" ? t("No API key required. Voices depend on your device.", "\u65E0\u9700 API \u5BC6\u94A5\uFF0C\u53EF\u7528\u97F3\u8272\u53D6\u51B3\u4E8E\u8BBE\u5907\u3002") : method === "local" ? mobile ? t("Connect to your own HTTPS speech service; text leaves this device.", "\u8FDE\u63A5\u81EA\u5EFA HTTPS \u8BED\u97F3\u670D\u52A1\uFF0C\u6587\u672C\u4F1A\u79BB\u5F00\u6B64\u8BBE\u5907\u3002") : t("Requires a configured local speech model and wrapper.", "\u9700\u8981\u5DF2\u914D\u7F6E\u7684\u672C\u5730\u8BED\u97F3\u6A21\u578B\u548C\u5305\u88C5\u811A\u672C\u3002") : t("Uses your service account. Text is sent to the selected provider; charges may apply.", "\u4F7F\u7528\u4F60\u7684\u670D\u52A1\u5546\u8D26\u53F7\uFF1B\u6587\u672C\u53D1\u9001\u7ED9\u6240\u9009\u670D\u52A1\uFF0C\u53EF\u80FD\u8BA1\u8D39\u3002")).addDropdown((dropdown) => control(dropdown).addOption("system", t("System speech", "\u7CFB\u7EDF\u8BED\u97F3")).addOption("online", t("Online speech", "\u5728\u7EBF\u8BED\u97F3")).addOption("local", mobile ? t("Self-hosted service", "\u81EA\u5EFA\u670D\u52A1") : t("Local model", "\u672C\u5730\u6A21\u578B")).setValue(method).onChange((value) => {
-        if (groups[value]) return change(tab.engineChoices[value] || groups[value][0][0]);
-      }));
+      const systemHelp = new Setting(start).setName(t("System speech", "\u7CFB\u7EDF\u8BED\u97F3"));
+      if (systemAvailable) systemHelp.setDesc(t("No API key required. Uses available device voices; voice quality and availability vary.", "\u65E0\u9700 API \u5BC6\u94A5\uFF0C\u4F7F\u7528\u8BBE\u5907\u53EF\u7528\u97F3\u8272\uFF1B\u97F3\u8D28\u548C\u53EF\u7528\u6027\u56E0\u8BBE\u5907\u800C\u5F02\u3002")).addButton((button) => control(button).setButtonText(t("Use system speech", "\u4F7F\u7528\u7CFB\u7EDF\u8BED\u97F3")).onClick(() => change(mobile ? "system" : "system-tts")));
+      else systemHelp.setDesc(t(
+        "System speech is only available on Windows and macOS. No online service is selected automatically.",
+        "\u7CFB\u7EDF\u8BED\u97F3\u4EC5\u652F\u6301 Windows \u548C macOS\uFF1B\u63D2\u4EF6\u4E0D\u4F1A\u81EA\u52A8\u9009\u62E9\u5728\u7EBF\u670D\u52A1\u3002"
+      ));
+      new Setting(parent).setName(t("Reading method", "\u6717\u8BFB\u65B9\u5F0F")).setDesc(method === "unconfigured" ? t("Choose a speech method to get started.", "\u8BF7\u5148\u9009\u62E9\u4E00\u79CD\u6717\u8BFB\u65B9\u5F0F\u3002") : method === "system" ? t("No API key required. Voices depend on your device.", "\u65E0\u9700 API \u5BC6\u94A5\uFF0C\u53EF\u7528\u97F3\u8272\u53D6\u51B3\u4E8E\u8BBE\u5907\u3002") : method === "local" ? mobile ? t("Connect to your own HTTPS speech service; text leaves this device.", "\u8FDE\u63A5\u81EA\u5EFA HTTPS \u8BED\u97F3\u670D\u52A1\uFF0C\u6587\u672C\u4F1A\u79BB\u5F00\u6B64\u8BBE\u5907\u3002") : t("Requires a configured local speech model and wrapper.", "\u9700\u8981\u5DF2\u914D\u7F6E\u7684\u672C\u5730\u8BED\u97F3\u6A21\u578B\u548C\u5305\u88C5\u811A\u672C\u3002") : t("Uses your service account. Text is sent to the selected provider; charges may apply.", "\u4F7F\u7528\u4F60\u7684\u670D\u52A1\u5546\u8D26\u53F7\uFF1B\u6587\u672C\u53D1\u9001\u7ED9\u6240\u9009\u670D\u52A1\uFF0C\u53EF\u80FD\u8BA1\u8D39\u3002")).addDropdown((dropdown) => {
+        control(dropdown);
+        if (method === "unconfigured") dropdown.addOption("unconfigured", t("Choose a reading method", "\u9009\u62E9\u6717\u8BFB\u65B9\u5F0F"));
+        if (systemAvailable || method === "system") dropdown.addOption("system", t("System speech", "\u7CFB\u7EDF\u8BED\u97F3"));
+        dropdown.addOption("online", t("Online speech", "\u5728\u7EBF\u8BED\u97F3")).addOption("local", mobile ? t("Self-hosted service", "\u81EA\u5EFA\u670D\u52A1") : t("Local model", "\u672C\u5730\u6A21\u578B")).setValue(method).onChange((value) => {
+          if (groups[value] && (systemAvailable || value !== "system")) return change(tab.engineChoices[value] || groups[value][0][0]);
+        });
+      });
       if (method === "online") new Setting(parent).setName(t("Speech service", "\u8BED\u97F3\u670D\u52A1")).addDropdown((dropdown) => {
         control(dropdown);
         for (const [id, label] of groups.online) dropdown.addOption(id, label);
@@ -4824,7 +4847,7 @@ var require_pdf_footnotes = __commonJS({
       return lines.map((line) => line.text).join("\n").replace(/([A-Za-z])-\n(?=[a-z])/g, "$1").trim();
     }
     function partitionFootnotes2(items, viewport, rules = [], options = {}) {
-      const layout = extractPdfTextLayout2(items, { viewport });
+      const layout = options.layout || extractPdfTextLayout2(items, { viewport });
       const height = Number(viewport?.height), width = Number(viewport?.width);
       if (!(height > 0 && width > 0) || !layout.lines.length) return { layout, body: layout, notes: { ...layout, text: "", lines: [] }, regions: [] };
       const positioned = (items || []).filter((item) => item.str?.trim() && item.transform?.length >= 6).map((item) => ({ x: item.transform[4], y: item.transform[5], height: Math.abs(item.height || item.transform[3]), weight: item.str.trim().length }));
@@ -4974,8 +4997,7 @@ var require_pdf_ancillary = __commonJS({
       }
       return new Set([...counts].filter(([, count]) => count >= 2).map(([key]) => key));
     }
-    function ancillaryLayout2(items, viewport, rules = [], repeated = /* @__PURE__ */ new Set()) {
-      const layout = extractPdfTextLayout2(items, { viewport });
+    function ancillaryLayout2(items, viewport, rules = [], repeated = /* @__PURE__ */ new Set(), layout = extractPdfTextLayout2(items, { viewport })) {
       const headers = [], glossary = [];
       if (!viewport?.height || !viewport?.width) return { layout, headers, glossary };
       for (const line of layout.lines) {
@@ -15014,7 +15036,7 @@ var require_preparation_status = __commonJS({
         return t("Exporting audio", "\u6B63\u5728\u5BFC\u51FA\u97F3\u9891");
       }
       if (state.isPaused || state.phase === "paused") return t("Paused", "\u5DF2\u6682\u505C");
-      if (state.phase === "extracting PDF") return t("Reading PDF pages", "\u6B63\u5728\u89E3\u6790 PDF \u9875\u9762");
+      if (state.phase === "extracting PDF") return state.pdfPage > 0 && state.pdfPages > 0 ? t("Parsing PDF \xB7 page {page}/{total}", "\u6B63\u5728\u89E3\u6790 PDF \xB7 \u7B2C {page}/{total} \u9875").replace("{page}", state.pdfPage).replace("{total}", state.pdfPages) : t("Reading PDF pages", "\u6B63\u5728\u89E3\u6790 PDF \u9875\u9762");
       if (state.preparationStatus === "loading") return t("Loading audio", "\u6B63\u5728\u52A0\u8F7D\u97F3\u9891");
       if (state.preparationStatus === "rate-limited") return t("Waiting for the speech service", "\u6B63\u5728\u7B49\u5F85\u8BED\u97F3\u670D\u52A1");
       if (state.phase === "queued" || state.phase === "synthesizing") return n ? t("Preparing segment {n}", "\u6B63\u5728\u51C6\u5907\u7B2C {n} \u6BB5").replace("{n}", n) : t("Preparing audio", "\u6B63\u5728\u51C6\u5907\u97F3\u9891");
@@ -42594,10 +42616,10 @@ var require_reading_wait = __commonJS({
         this.timer?.unref?.();
       }
       pause(paused) {
+        this.wake();
         if (!this.target || this.target.paused === paused) return;
         this.account();
         this.target.paused = paused;
-        this.wake();
         this.arm();
         this.plugin.refreshWaitControls?.();
       }
@@ -42610,6 +42632,7 @@ var require_reading_wait = __commonJS({
         this.wake();
         if (target.ms >= SHOW_MS) {
           const d = target.times;
+          const rec = this.requests.get(target.key);
           this.timings.recordLongWait?.({
             ms: Math.round(target.ms),
             responseMs: Math.round(d.response),
@@ -42618,7 +42641,10 @@ var require_reading_wait = __commonJS({
             otherMs: Math.round(d.preparing + d.cancelling + d.finishing),
             attempts: target.attempts,
             manualRetries: target.manual,
-            completed: completed ? 1 : 0
+            completed: completed ? 1 : 0,
+            transfer: rec ? this.transferSummary(rec) : target.transfer,
+            engine: this.session.speechEngine,
+            mode: this.session.bufferMode
           });
           this.plugin.refreshWaitControls?.();
         }
@@ -42626,7 +42652,21 @@ var require_reading_wait = __commonJS({
       attempt(key, attempt, manualUsed) {
         if (typeof key !== "string" || !this.plugin.isActive(this.session)) return null;
         this.account();
-        const rec = { key, attempt, manualUsed, stage: "response", activity: this.now(), hasData: false, cancel: null };
+        const now = this.now();
+        const rec = {
+          key,
+          attempt,
+          manualUsed,
+          stage: "response",
+          activity: now,
+          hasData: false,
+          cancel: null,
+          startedAt: now,
+          firstDataMs: null,
+          receivedBytes: 0,
+          previousDataAt: null,
+          maxBetweenDataMs: null
+        };
         this.requests.set(key, rec);
         if (this.target?.key === key) {
           this.target.attempts = attempt;
@@ -42642,9 +42682,23 @@ var require_reading_wait = __commonJS({
         rec.activity = this.now();
         if (stage !== "response" && stage !== "receiving") rec.cancel = null;
       }
+      noteData(rec, bytes) {
+        if (!rec || this.requests.get(rec.key) !== rec || !Number.isSafeInteger(bytes) || bytes <= 0) return;
+        const now = this.now();
+        if (rec.previousDataAt === null) rec.firstDataMs = Math.max(0, now - rec.startedAt);
+        else rec.maxBetweenDataMs = Math.max(rec.maxBetweenDataMs ?? 0, now - rec.previousDataAt);
+        rec.previousDataAt = rec.activity = now;
+        rec.receivedBytes += bytes;
+        rec.hasData = true;
+      }
+      transferSummary(rec) {
+        const { attempt, firstDataMs, receivedBytes, maxBetweenDataMs } = rec;
+        return { attempt, firstDataMs, receivedBytes, maxBetweenDataMs };
+      }
       forget(rec) {
         if (!rec || this.requests.get(rec.key) !== rec) return;
         this.account();
+        if (this.target?.key === rec.key) this.target.transfer = this.transferSummary(rec);
         this.requests.delete(rec.key);
         rec.cancel = null;
       }
@@ -43824,7 +43878,7 @@ var require_academic_preview2 = __commonJS({
 });
 
 // src/main.js
-var { ItemView, MarkdownView, Menu, Modal, Notice, Plugin, PluginSettingTab, SecretComponent, Setting: ObsidianSetting, loadPdfJs, setIcon } = require("obsidian");
+var { ItemView, MarkdownView, Menu, Modal, Notice, Plugin, PluginSettingTab, SecretComponent, Setting: ObsidianSetting, getLanguage, loadPdfJs, moment, setIcon } = require("obsidian");
 var { LANGUAGES, translate: translateInterface, localizedSetting } = require_i18n();
 var { PlaybackTimings, PreparationPool } = require_preparation_pool();
 var { audioCacheKey, deviceCacheFor, addDeviceCacheSettings, startDeviceCacheMaintenance, MAX_ITEM_BYTES } = require_device_audio_cache();
@@ -43941,7 +43995,7 @@ var SETTINGS_LANGUAGES = Object.keys(LANGUAGES);
 var AUDIO_EXPORT_LOCATIONS = ["obsidian-attachment", "note-folder", "custom-folder"];
 var AUDIO_EXPORT_SCOPES = ["entire", "selection", "from-selection"];
 var CREDENTIAL_SOURCES = ["obsidian-secret", "key-file"];
-var SPEECH_ENGINES = ["local-cosyvoice", "system-tts", "edge-tts", "azure-speech", "openrouter-tts", "mimo-tts", "byok-tts"];
+var SPEECH_ENGINES = ["local-cosyvoice", "system-tts", "edge-tts", "azure-speech", "openrouter-tts", "mimo-tts", "byok-tts", "unconfigured"];
 var AZURE_SPEECH_CLOUDS = ["public", "china"];
 var REMOTE_TTS_MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 var REMOTE_TTS_MAX_ATTEMPTS = 3;
@@ -44923,6 +44977,29 @@ function normalizeSettingsLanguage(value) {
   const language = String(value || DEFAULT_SETTINGS.settingsLanguage).toLowerCase();
   return SETTINGS_LANGUAGES.includes(language) ? language : DEFAULT_SETTINGS.settingsLanguage;
 }
+function firstSettingsLanguage() {
+  let locale;
+  try {
+    locale = getLanguage?.();
+  } catch (_) {
+  }
+  const tag = String(locale || moment?.locale?.() || "").toLowerCase().split(/[-_]/)[0];
+  const names = {
+    zh: "chinese",
+    de: "german",
+    fr: "french",
+    ru: "russian",
+    ko: "korean",
+    ja: "japanese",
+    es: "spanish",
+    it: "italian",
+    pt: "portuguese"
+  };
+  return Object.prototype.hasOwnProperty.call(names, tag) ? names[tag] : "english";
+}
+function systemSpeechAvailable() {
+  return ["win32", "darwin"].includes(os.platform());
+}
 function normalizeCredentialSource(value) {
   const source = String(value || "obsidian-secret").trim().toLowerCase();
   return CREDENTIAL_SOURCES.includes(source) ? source : "obsidian-secret";
@@ -44964,7 +45041,7 @@ function normalizeSpeechEngine(value) {
   return SPEECH_ENGINES.includes(engine) ? engine : DEFAULT_SETTINGS.speechEngine;
 }
 function isOnlineSpeechEngine(value) {
-  return !["local-cosyvoice", "system-tts"].includes(normalizeSpeechEngine(value));
+  return !["local-cosyvoice", "system-tts", "unconfigured"].includes(normalizeSpeechEngine(value));
 }
 function normalizeOnlinePrefetchChunks(value) {
   const count = Math.floor(Number(value));
@@ -45360,6 +45437,7 @@ function normalizeReaderState(state) {
     currentText: String(state.currentText || ""),
     error: String(state.error || ""),
     isPaused: Boolean(state.isPaused),
+    ...state.phase === "extracting PDF" && state.pdfPage > 0 && state.pdfPages > 0 ? { pdfPage: Number(state.pdfPage), pdfPages: Number(state.pdfPages) } : {},
     label: String(state.label || "CosyVoice idle"),
     phase: String(state.phase || "idle"),
     preparationStatus: String(state.preparationStatus || ""),
@@ -46276,8 +46354,8 @@ var CosyVoiceReaderPlugin = class extends Plugin {
     });
     this.updateStatus("CosyVoice idle");
     this.startupTiming = { activationMs: performance.now() - startupStarted };
-    if (this.firstInstallation) this.app.workspace.onLayoutReady?.(() => {
-      if (!this.systemSpeechUnloaded) void this.loadSystemSpeechVoices().catch(() => {
+    if (this.firstInstallation && systemSpeechAvailable()) this.app.workspace.onLayoutReady?.(() => {
+      if (!this.systemSpeechUnloaded && this.settings.speechEngine === "system-tts") void this.loadSystemSpeechVoices().catch(() => {
       });
     });
   }
@@ -46331,7 +46409,10 @@ var CosyVoiceReaderPlugin = class extends Plugin {
     this.settings.ocrModel = this.settings.ocrModel === "tiny" ? "tiny" : "small";
     this.settings.ocrExecutable = typeof this.settings.ocrExecutable === "string" ? this.settings.ocrExecutable.trim().slice(0, 4096) : "";
     this.settings.persistentAudioCache = this.settings.persistentAudioCache === true;
-    if (this.firstInstallation) this.settings.speechEngine = "system-tts";
+    if (this.firstInstallation) {
+      this.settings.speechEngine = systemSpeechAvailable() ? "system-tts" : "unconfigured";
+      this.settings.settingsLanguage = firstSettingsLanguage();
+    }
     this.settings.openRouterContext = this.settings.openRouterContext === true;
     this.settings.speechTermsEnabled = this.settings.speechTermsEnabled === true;
     this.settings.speechTerms = normalizedTerms(this.settings.speechTerms);
@@ -47586,7 +47667,7 @@ ${embed}
         insertionError = error;
       }
     }
-    this.updateStatus(`${job.configuration.engineLabel} audio export complete`, {
+    if (this.isActive(session)) this.updateStatus(`${job.configuration.engineLabel} audio export complete`, {
       canPause: false,
       canNextChunk: false,
       canPreviousChunk: false,
@@ -47608,7 +47689,7 @@ ${embed}
       inserted: Boolean(insertionLocation),
       scope: job.scope
     });
-    this.activeSession = null;
+    if (this.isActive(session)) this.activeSession = null;
     const insertedMessage = insertionLocation === "cursor" ? " and inserted at the current cursor" : insertionLocation === "end" ? " and appended to the original note" : "";
     if (insertionError) {
       new Notice(
@@ -47693,10 +47774,13 @@ ${embed}
           status: "error"
         });
         await this.writeRuntimeLog("failed", { message });
+        if (!this.isActive(session)) return null;
         new Notice(`CosyVoice merge retry failed: ${message}`, 12e3);
         await this.cancelSessionOperations(session);
-        this.activeSession = null;
-        this.renderReaderViews();
+        if (this.activeSession === session && this.sequence === session.id) {
+          this.activeSession = null;
+          this.renderReaderViews();
+        }
       }
       return null;
     } finally {
@@ -47744,6 +47828,8 @@ ${embed}
       error: "",
       isPaused: false,
       phase: "extracting PDF",
+      pdfPage: 0,
+      pdfPages: 0,
       progress: 0,
       source: sourceLabel,
       status: "running",
@@ -47797,9 +47883,10 @@ ${embed}
           status: "error"
         });
         await this.writeRuntimeLog("failed", { message });
+        if (!this.isActive(session)) return null;
         new Notice(`CosyVoice PDF export failed: ${message}`, 1e4);
         await this.cancelSessionOperations(session);
-        this.activeSession = null;
+        if (this.activeSession === session && this.sequence === session.id) this.activeSession = null;
       }
       return null;
     } finally {
@@ -48037,10 +48124,13 @@ ${embed}
           status: "error"
         });
         await this.writeRuntimeLog("failed", { message });
+        if (!this.isActive(session)) return null;
         new Notice(`CosyVoice audio export failed: ${message}`, 1e4);
         await this.cancelSessionOperations(session);
-        this.activeSession = null;
-        this.renderReaderViews();
+        if (this.activeSession === session && this.sequence === session.id) {
+          this.activeSession = null;
+          this.renderReaderViews();
+        }
       }
       return null;
     } finally {
@@ -48224,6 +48314,14 @@ ${embed}
     const speechEngine = normalizeSpeechEngine(this.settings.speechEngine);
     const engineLabel = getSpeechEngineLabel(this.settings);
     const scriptPath = String(this.settings.scriptPath || "").trim();
+    if (speechEngine === "unconfigured") {
+      new Notice(translateInterface(
+        this.settings.settingsLanguage,
+        "Choose and configure a speech engine in Cozy Read Aloud settings before reading.",
+        "\u8BF7\u5148\u5728 Cozy Read Aloud \u8BBE\u7F6E\u4E2D\u9009\u62E9\u5E76\u914D\u7F6E\u8BED\u97F3\u5F15\u64CE\u3002"
+      ), 8e3);
+      return null;
+    }
     if (speechEngine === "byok-tts") {
       const profile = getByokProfile(this.settings);
       const error = getByokConfigurationError(profile) || getRemoteCredentialConfigurationError(profile, this.vaultBasePath, this.app, "BYOK API");
@@ -48232,7 +48330,7 @@ ${embed}
         return null;
       }
     }
-    if (speechEngine === "system-tts" && !["win32", "darwin"].includes(os.platform())) {
+    if (speechEngine === "system-tts" && !systemSpeechAvailable()) {
       new Notice(this.settings.settingsLanguage === "chinese" ? "\u7CFB\u7EDF\u672C\u5730\u8BED\u97F3\u76EE\u524D\u4EC5\u652F\u6301 Windows \u548C macOS\u3002" : systemSpeechError("unavailable").message, 8e3);
       return null;
     }
@@ -48356,6 +48454,7 @@ ${embed}
   notifySessionNavigation(session) {
     if (Number.isInteger(session?.requestedChunkIndex)) {
       session.readingWait?.end(session.readingWait.target, false);
+      session.readingWait?.wake();
       this.playbackTimings?.begin("jumpToPlaying");
       session.preparationPool?.select(`${session.requestedChunkIndex}:${session.requestedPartIndex || 0}`);
       session.preparationPool?.pause(this.pauseRequested);
@@ -48493,6 +48592,8 @@ ${embed}
       error: "",
       isPaused: false,
       phase: "extracting PDF",
+      pdfPage: 0,
+      pdfPages: 0,
       progress: 0,
       source: sourceLabel,
       status: "running",
@@ -48617,6 +48718,7 @@ ${embed}
       const collectText = options.collectText !== false;
       const onPageText = typeof options.onPageText === "function" ? options.onPageText : null;
       const reportProgress = options.reportProgress !== false;
+      const progressive = session.kind === "pdf-progressive";
       if (!onPageText) {
         session.totalChunks = totalPages;
       }
@@ -48648,7 +48750,15 @@ ${embed}
         if (!isCurrent()) {
           return "";
         }
-        if (reportProgress && !session.speechStarted) {
+        if (progressive) {
+          session.pdfPageProgress = { pdfPage: pageNumber, pdfPages: totalPages };
+          if (reportProgress && this.readerState.phase === "extracting PDF" && !this.pauseRequested) {
+            this.setReaderState({
+              ...session.pdfPageProgress,
+              ...!Number.isInteger(session.currentChunkIndex) ? { currentText: `Extracting page ${pageNumber} of ${totalPages}...` } : {}
+            });
+          }
+        } else if (reportProgress && !session.speechStarted) {
           this.updateStatus(`PDF page ${pageNumber}/${totalPages}`, {
             canPause: false,
             canNextChunk: false,
@@ -48678,15 +48788,21 @@ ${embed}
           const rules = await footnoteRules(page, pdfjsLib.OPS, (list) => {
             bars = require_pdf_math_bars().pdfBarOffsets(textContent.items, list, pdfjsLib.OPS);
           });
-          const partition = footnoteMode === "inline" ? null : partitionFootnotes(textContent.items, viewport, rules, { pageNumber });
-          const ancillary = ancillaryLayout(textContent.items, viewport, rules, skipHeaders ? repeatedHeaders : /* @__PURE__ */ new Set());
+          if (!isCurrent()) return "";
+          const pageLayout = extractPdfTextLayout(textContent.items, { viewport });
+          const partition = footnoteMode === "inline" ? null : partitionFootnotes(
+            textContent.items,
+            viewport,
+            rules,
+            { pageNumber, layout: pageLayout }
+          );
+          const ancillary = ancillaryLayout(textContent.items, viewport, rules, skipHeaders ? repeatedHeaders : /* @__PURE__ */ new Set(), pageLayout);
           const omittedRegions = [
             ...skipHeaders ? ancillary.headers : [],
             ...contentScope !== "glossary" && settings?.pdfIncludeGlossary !== true ? ancillary.glossary : [],
             ...contentScope === "body" && footnoteMode !== "footnotes" ? numericTableRegions(ancillary.layout, viewport, settings) : []
           ];
           if (!isCurrent()) return "";
-          const pageLayout = extractPdfTextLayout(textContent && textContent.items, { viewport });
           const mathChanges = pdfMathChanges(pageLayout, textContent.items, settings, pdfFontNames(page, textContent.items), pdfEncodingContext, bars);
           if (session.kind === "pdf-progressive") {
             session.pdfHighlightPages || (session.pdfHighlightPages = /* @__PURE__ */ new Map());
@@ -48764,7 +48880,7 @@ ${embed}
             page.cleanup();
           }
         }
-        if (reportProgress && !session.speechStarted) {
+        if (!progressive && reportProgress && !session.speechStarted && isCurrent()) {
           this.updateStatus(`PDF page ${pageNumber}/${totalPages}`, {
             currentChunk: onPageText ? 0 : pageNumber,
             progress: pageNumber / totalPages
@@ -49049,10 +49165,11 @@ ${embed}
             canNextChunk: false,
             canSeek: false,
             canStop: true,
-            isPaused: false,
-            phase: "extracting PDF",
+            isPaused: this.pauseRequested,
+            phase: this.pauseRequested ? "paused" : "extracting PDF",
+            ...session.pdfPageProgress,
             progress: Math.min(0.99, this.readerState.progress),
-            status: "running"
+            status: this.pauseRequested ? "paused" : "running"
           });
         }
         const sourceWaitStarted = timings.now();
@@ -49079,7 +49196,9 @@ ${embed}
         if (!session.seekTarget) session.prepareAvailableChunks();
         this.updateStatus(`${session.engineLabel} preparing ${index + 1}/${session.totalChunks}`, {
           preparationStatus: pool.cooldownUntil > timings.now() ? "rate-limited" : previousState === "ready" ? "loading" : reused ? "waiting" : "synthesizing",
-          phase: "synthesizing",
+          phase: this.pauseRequested ? "paused" : "synthesizing",
+          isPaused: Boolean(this.pauseRequested),
+          status: this.pauseRequested ? "paused" : "running",
           currentChunk: index + 1,
           totalChunks: session.totalChunks,
           ...getChunkNavigationState(index + 1, session.totalChunks),
@@ -49132,8 +49251,10 @@ ${embed}
           progress: 1,
           status: "complete"
         });
-        await this.clearSessionReadingPosition(session);
-        this.activeSession = null;
+        await this.clearSessionReadingPosition(session).catch(() => {
+          console.warn("[note-reader-cosyvoice] Could not clear the saved reading position.");
+        });
+        if (this.isActive(session)) this.activeSession = null;
       }
     } catch (error) {
       if (this.isActive(session)) {
@@ -49153,11 +49274,15 @@ ${embed}
         await this.writeRuntimeLog("failed", {
           message
         });
+        if (!this.isActive(session)) return;
         const noticePrefix = session.kind === "pdf-progressive" ? "CosyVoice PDF" : session.engineLabel;
         new Notice(`${noticePrefix} failed: ${message}`, 1e4);
-        await this.saveSessionReadingPosition(session);
+        await this.saveSessionReadingPosition(session).catch(() => {
+          console.warn("[note-reader-cosyvoice] Reading position could not be saved.");
+        });
+        if (!this.isActive(session)) return;
         await this.cancelSessionOperations(session);
-        this.activeSession = null;
+        if (this.activeSession === session && this.sequence === session.id) this.activeSession = null;
       }
     } finally {
       wait?.dispose();
@@ -49547,15 +49672,21 @@ ${embed}
     const wait = session.readingWait;
     let manualError = null, manualTarget;
     for (let attempt = 1; ; attempt += 1) {
-      if (manualError) {
-        while (wait.target === manualTarget && wait.currentKey(options.partKey)) {
-          const delay = (session.preparationPool?.cooldownUntil || 0) - wait.now();
+      if (attempt > 1) {
+        const stillRequested = () => !manualError || wait.target === manualTarget && wait.currentKey(options.partKey);
+        const pool = session.preparationPool;
+        while (this.isActive(session) && stillRequested()) {
+          const now = pool?.timings?.now() ?? wait?.now() ?? performance.now();
+          const delay = (pool?.cooldownUntil || 0) - now;
           if (!this.pauseRequested && delay <= 0) break;
-          await wait.waitForChange(this.pauseRequested ? 0 : delay);
+          if (wait) await wait.waitForChange(this.pauseRequested ? 0 : delay);
+          else await sleep(this.pauseRequested ? 100 : Math.min(delay, 100));
         }
-        if (wait.target !== manualTarget || !wait.currentKey(options.partKey)) throw manualError;
+        if (!this.isActive(session)) throw manualError || new Error("Reading stopped.");
+        if (!stillRequested()) throw manualError;
       }
       const trace = wait?.attempt(options.partKey, attempt, !!manualError);
+      if (trace && attempt > 1 && !manualError) wait.timings.count("httpAutomaticRetry");
       try {
         await this.requestRemoteAudioOnce(trace ? { ...options, waitAttempt: trace } : options);
         return;
@@ -49585,7 +49716,6 @@ ${embed}
         const retryAfterMs = Number(error.retryAfterMs);
         const delayMs = Number.isFinite(retryAfterMs) ? Math.max(fallbackDelayMs, retryAfterMs) : fallbackDelayMs;
         wait?.mark(trace, error.statusCode === 429 ? "limited" : "backoff");
-        if (trace) wait.timings.count("httpAutomaticRetry");
         await this.waitForRemoteRetry(session, delayMs);
       } finally {
         wait?.forget(trace);
@@ -49674,10 +49804,7 @@ ${embed}
           if (settled || manualError || !chunk.length) {
             return;
           }
-          if (waitAttempt) {
-            waitAttempt.activity = wait.now();
-            waitAttempt.hasData = true;
-          }
+          if (waitAttempt) wait.noteData(waitAttempt, chunk.length);
           totalBytes += chunk.length;
           if (totalBytes > REMOTE_TTS_MAX_AUDIO_BYTES) {
             finish(reject, new Error(`${serviceLabel} response exceeded the 20 MB safety limit.`));
@@ -50385,13 +50512,15 @@ ${embed}
       this.activeSession?.preparationPool?.pause(this.pauseRequested);
       this.activeSession?.readingWait?.pause(this.pauseRequested);
       this.playbackTimings?.suspend();
+      const parsingPdf = session.kind === "pdf-progressive" && !session.productionComplete && (session.prefetchBaseIndex ?? 0) >= session.chunks.length;
       this.updateStatus(this.pauseRequested ? "CosyVoice paused" : "CosyVoice waiting", {
         canPause: true,
         ...getChunkNavigationState(this.readerState.currentChunk, this.readerState.totalChunks),
         canSeek: false,
         canStop: true,
         isPaused: this.pauseRequested,
-        phase: this.pauseRequested ? "paused" : "synthesizing",
+        phase: this.pauseRequested ? "paused" : parsingPdf ? "extracting PDF" : "synthesizing",
+        ...parsingPdf && session.pdfPageProgress,
         status: this.pauseRequested ? "paused" : "running"
       });
       return;
@@ -50403,6 +50532,7 @@ ${embed}
     if (audio.paused || this.pauseRequested) {
       this.pauseRequested = false;
       this.activeSession?.preparationPool?.pause(false);
+      this.activeSession?.readingWait?.pause(false);
       try {
         await audio.play();
       } catch (error) {
@@ -50429,6 +50559,7 @@ ${embed}
     } else {
       this.pauseRequested = true;
       this.activeSession?.preparationPool?.pause(true);
+      this.activeSession?.readingWait?.pause(true);
       this.playbackTimings?.suspend();
       audio.pause();
       void this.runUserAction("Save reading position", () => this.saveSessionReadingPosition(this.activeSession));
@@ -50448,24 +50579,25 @@ ${embed}
       session.stopped = true;
       session.readingWait?.dispose();
       session.preparationPool?.clear();
-      this.playbackTimings?.suspend();
+      if (this.activeSession === session) this.playbackTimings?.suspend();
       for (const controller of session.systemSpeechControllers || []) controller.abort();
       for (const controller of session.realtimeControllers || []) controller.abort();
-      this.notifySessionNavigation(session);
+      this.notifySessionChunkWaiters(session);
+      for (const wake of Array.from(session.operationWaiters || [])) wake();
     }
     const pdfTask = session?.pdfLoadingTask;
     if (session) session.pdfLoadingTask = null;
-    if (this.currentProcess) {
+    if (this.activeSession === session && this.currentProcess) {
       this.currentProcess.kill();
       this.currentProcess = null;
     }
-    if (this.currentRequests instanceof Set) {
+    if (this.activeSession === session && this.currentRequests instanceof Set) {
       for (const request of Array.from(this.currentRequests)) {
         request.destroy();
       }
       this.currentRequests.clear();
     }
-    if (this.currentAudio) {
+    if (this.activeSession === session && this.currentAudio) {
       const audio = this.currentAudio;
       audio.noteReaderCancel?.();
       audio.pause();
@@ -51165,7 +51297,7 @@ var CosyVoiceReaderSettingTab = class extends PluginSettingTab {
     const zh = language === "chinese";
     const label = (en, cn) => zh ? cn : en;
     const plugin = this.plugin;
-    const supported = ["win32", "darwin"].includes(os.platform());
+    const supported = systemSpeechAvailable();
     const sequence = this.displaySequence;
     const redraw = () => {
       if (sequence === this.displaySequence && !plugin.systemSpeechUnloaded && plugin.settings.speechEngine === "system-tts") this.display();
@@ -51264,6 +51396,7 @@ var CosyVoiceReaderSettingTab = class extends PluginSettingTab {
       system: ui.speechEngineSystem,
       local: ui.speechEngineLocal,
       edge: ui.speechEngineEdge,
+      systemAvailable: systemSpeechAvailable(),
       localReady: Boolean(this.plugin.settings.scriptPath && fs.existsSync(this.plugin.settings.scriptPath)),
       byok: settingsLanguage === "chinese" ? "\u5176\u4ED6\u63A5\u53E3\uFF08BYOK\uFF09" : "Other APIs (BYOK)"
     });
@@ -51585,7 +51718,7 @@ var CosyVoiceReaderSettingTab = class extends PluginSettingTab {
     for (const row of Array.from(pages.engine.children)) {
       if (consentNames.has(row.querySelector(".setting-item-name")?.textContent) || row.classList.contains("note-reader-byok-consent")) pages.engine.append(row);
     }
-    renderPreview(pages.engine, this, setIcon);
+    if (selectedSpeechEngine !== "unconfigured") renderPreview(pages.engine, this, setIcon);
     pages.engine.append(engineAdvanced);
     if (engineAdvanced.children.length === 1) engineAdvanced.hidden = true;
     containerEl = pages.playback;

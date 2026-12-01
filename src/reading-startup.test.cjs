@@ -2,10 +2,30 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path');
 const loaded = { exports: {} };
+let hostPlatform = process.platform, obsidianLocale, legacyLocale;
 new Function('require', 'module', 'exports', fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8'))(
-  name => name === 'obsidian' ? { Plugin: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {}, Notice: class {} } : require(name), loaded, loaded.exports);
+  name => name === 'obsidian' ? { Plugin: class {}, ItemView: class {}, Modal: class {}, PluginSettingTab: class {}, Notice: class {},
+    getLanguage:()=>obsidianLocale,moment:{locale:()=>legacyLocale} }
+    : name === 'os' ? {...require('os'),platform:()=>hostPlatform} : require(name), loaded, loaded.exports);
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function deferred() { let resolve; const promise = new Promise(ok => { resolve = ok; }); return { promise, resolve }; }
+
+test('fresh settings follow the host language and leave speech unconfigured on unsupported platforms',async()=>{
+  const p=Object.create(loaded.exports.default.prototype);
+  p.loadData=async()=>null;
+  p.saveData=async()=>{};
+  try {
+    hostPlatform='win32';obsidianLocale='zh-TW';
+    await p.loadSettings();assert.equal(p.settings.speechEngine,'system-tts');assert.equal(p.settings.settingsLanguage,'chinese');
+    hostPlatform='linux';obsidianLocale=undefined;legacyLocale='pt-br';
+    await p.loadSettings();assert.equal(p.settings.speechEngine,'unconfigured');assert.equal(p.settings.settingsLanguage,'portuguese');
+    assert.equal(p.getSpeechConfiguration(),null);
+    assert.equal(p.settings.mimoConsent,false);assert.equal(p.settings.openRouterConsent,false);
+    p.loadData=async()=>({settingsLanguage:'english',speechEngine:'mimo-tts',mimoConsent:true});
+    await p.loadSettings();assert.equal(p.settings.speechEngine,'mimo-tts');
+    assert.equal(p.settings.settingsLanguage,'english');assert.equal(p.settings.mimoConsent,true);
+  } finally {hostPlatform=process.platform;obsidianLocale=legacyLocale=undefined;}
+});
 function fixture() {
   const plugin = Object.create(loaded.exports.default.prototype), events = [], started = [];
   plugin.sequence = 0; plugin.settings = { ...loaded.exports.__test.createDefaultSettings(), cleanupCache: true };

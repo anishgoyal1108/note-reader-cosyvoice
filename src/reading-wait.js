@@ -51,9 +51,9 @@ class ReadingWait {
     this.timer?.unref?.();
   }
   pause(paused) {
+    this.wake();
     if (!this.target || this.target.paused === paused) return;
     this.account(); this.target.paused = paused;
-    this.wake();
     this.arm(); this.plugin.refreshWaitControls?.();
   }
   end(target, completed) {
@@ -62,17 +62,22 @@ class ReadingWait {
     this.wake();
     if (target.ms >= SHOW_MS) {
       const d = target.times;
+      const rec = this.requests.get(target.key);
       this.timings.recordLongWait?.({ms:Math.round(target.ms),responseMs:Math.round(d.response),
         receiveMs:Math.round(d.receiving),retryWaitMs:Math.round(d.backoff+d.limited),
         otherMs:Math.round(d.preparing+d.cancelling+d.finishing),attempts:target.attempts,
-        manualRetries:target.manual,completed:completed ? 1 : 0});
+        manualRetries:target.manual,completed:completed ? 1 : 0,
+        transfer: rec ? this.transferSummary(rec) : target.transfer,
+        engine:this.session.speechEngine, mode:this.session.bufferMode});
       this.plugin.refreshWaitControls?.();
     }
   }
   attempt(key, attempt, manualUsed) {
     if (typeof key !== 'string' || !this.plugin.isActive(this.session)) return null;
     this.account();
-    const rec = {key,attempt,manualUsed,stage:'response',activity:this.now(),hasData:false,cancel:null};
+    const now = this.now();
+    const rec = {key,attempt,manualUsed,stage:'response',activity:now,hasData:false,cancel:null,
+      startedAt:now,firstDataMs:null,receivedBytes:0,previousDataAt:null,maxBetweenDataMs:null};
     this.requests.set(key,rec);
     if (this.target?.key === key) {
       this.target.attempts = attempt;
@@ -87,9 +92,24 @@ class ReadingWait {
     this.account(); rec.stage = stage; rec.activity = this.now();
     if (stage !== 'response' && stage !== 'receiving') rec.cancel = null;
   }
+  noteData(rec, bytes) {
+    if (!rec || this.requests.get(rec.key) !== rec || !Number.isSafeInteger(bytes) || bytes <= 0) return;
+    const now = this.now();
+    if (rec.previousDataAt === null) rec.firstDataMs = Math.max(0, now - rec.startedAt);
+    else rec.maxBetweenDataMs = Math.max(rec.maxBetweenDataMs ?? 0, now - rec.previousDataAt);
+    rec.previousDataAt = rec.activity = now;
+    rec.receivedBytes += bytes;
+    rec.hasData = true;
+  }
+  transferSummary(rec) {
+    const {attempt, firstDataMs, receivedBytes, maxBetweenDataMs} = rec;
+    return {attempt, firstDataMs, receivedBytes, maxBetweenDataMs};
+  }
   forget(rec) {
     if (!rec || this.requests.get(rec.key) !== rec) return;
-    this.account(); this.requests.delete(rec.key); rec.cancel = null;
+    this.account();
+    if (this.target?.key === rec.key) this.target.transfer = this.transferSummary(rec);
+    this.requests.delete(rec.key); rec.cancel = null;
   }
   view() {
     const t = this.target;

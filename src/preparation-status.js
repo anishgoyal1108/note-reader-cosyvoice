@@ -24,7 +24,10 @@ function playbackStatusText(state = {}, language, exporting = false) {
     return t('Exporting audio', '正在导出音频');
   }
   if (state.isPaused || state.phase === 'paused') return t('Paused', '已暂停');
-  if (state.phase === 'extracting PDF') return t('Reading PDF pages', '正在解析 PDF 页面');
+  if (state.phase === 'extracting PDF') return state.pdfPage > 0 && state.pdfPages > 0
+    ? t('Parsing PDF · page {page}/{total}', '正在解析 PDF · 第 {page}/{total} 页')
+      .replace('{page}', state.pdfPage).replace('{total}', state.pdfPages)
+    : t('Reading PDF pages', '正在解析 PDF 页面');
   if (state.preparationStatus === 'loading') return t('Loading audio', '正在加载音频');
   if (state.preparationStatus === 'rate-limited') return t('Waiting for the speech service', '正在等待语音服务');
   if (state.phase === 'queued' || state.phase === 'synthesizing') return n

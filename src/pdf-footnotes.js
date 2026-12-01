@@ -8,7 +8,7 @@ function textOf(lines) {
 }
 
 function partitionFootnotes(items, viewport, rules = [], options = {}) {
-  const layout = extractPdfTextLayout(items, { viewport });
+  const layout = options.layout || extractPdfTextLayout(items, { viewport });
   const height = Number(viewport?.height), width = Number(viewport?.width);
   if (!(height > 0 && width > 0) || !layout.lines.length) return { layout, body: layout, notes: { ...layout, text: '', lines: [] }, regions: [] };
   const positioned = (items || []).filter(item => item.str?.trim() && item.transform?.length >= 6)

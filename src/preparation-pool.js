@@ -27,6 +27,17 @@ class PlaybackTimings {
       if (!Number.isFinite(sample[key]) || sample[key] < 0) return;
       row[key] = Math.round(sample[key]);
     }
+    if (['mimo-tts','openrouter-tts','azure-speech'].includes(sample.engine)) row.engine = sample.engine;
+    if (['on-demand','balanced','continuous'].includes(sample.mode)) row.mode = sample.mode;
+    if (sample.transfer) {
+      const data = {};
+      for (const key of ['attempt','firstDataMs','receivedBytes','maxBetweenDataMs']) {
+        const value = sample.transfer[key];
+        if (value === null && ['firstDataMs','maxBetweenDataMs'].includes(key)) data[key] = null;
+        else if (Number.isFinite(value) && value >= 0) data[key] = Math.round(value);
+      }
+      row.transfer = data;
+    }
     this.longWaits.push(row);
     if (this.longWaits.length > 8) this.longWaits.shift();
   }
@@ -47,7 +58,7 @@ class PlaybackTimings {
         p95: sorted[Math.ceil(sorted.length * .95) - 1] };
     }
     return { schema: 1, units: 'milliseconds', window: 128, counts: { ...this.counts }, timings,
-      ...(this.longWaits?.length ? {longWaits:this.longWaits.map(row=>({...row}))} : {}) };
+      ...(this.longWaits?.length ? {longWaits:this.longWaits.map(row=>row.transfer ? {...row,transfer:{...row.transfer}} : {...row})} : {}) };
   }
 }
 

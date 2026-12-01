@@ -40,7 +40,7 @@ Older recordings open More to choose a scope; the idle toolbar now shows the sco
 
 Prefer a smaller player? Open the document-edge outline entry or run **Toggle mini outline**, then right-click a heading to start reading. Its header provides Pause/Resume during a reading session; the main playback bar can stay closed.
 
-No extra toolbar plugin is needed. New installations start with system speech and check available voices after the workspace is ready; existing users keep their engine and permissions. Test the fixed sample before reading a document. Local CosyVoice still requires its own setup. [Other engines and setup options](#choose-a-voice-service) · [Manual installation](INSTALL.md)
+No extra toolbar plugin is needed. New installations use the Obsidian interface language when supported. On Windows and macOS, system speech is selected and voices are checked after the workspace is ready. On Linux, choose and configure an engine first; the plugin does not select an online service automatically. Existing language, engine and permission choices are preserved. Test the fixed sample before reading a document. [Other engines and setup options](#choose-a-voice-service) · [Manual installation](INSTALL.md)
 
 ## Make it fit your reading
 
@@ -79,7 +79,7 @@ MiMo's [official pricing](https://mimo.mi.com/docs/zh-CN/price/pay-as-you-go) li
 
 On **Obsidian desktop**, install and enable [Cozy Read Aloud](https://community.obsidian.md/plugins/note-reader-cosyvoice), then open its settings. Manual installation is covered in [INSTALL.md](INSTALL.md).
 
-The initial engine is local CosyVoice, which needs configuration. In **Quick start**, select **Use system speech** for a first test without an API key. Existing users keep their selected engine and saved provider settings.
+On Windows and macOS, select **Use system speech** in **Quick start** for a first test without an API key. On Linux, choose an engine in **Reading method** and configure it before testing. Existing users keep their selected engine and saved provider settings.
 
 Settings now separate **Reading method** (System speech / Online speech / Local model) from the online **Speech service**. Configure a service's secret and voice, review its processing permission, then press **Test voice**. This uses only the displayed fixed sample, not your note; online tests may incur charges. Stop the current reading or export first, and use **Stop test** to cancel. Advanced engine fields and playback chunk/prefetch controls are collapsed by default. Choosing a custom model or voice opens the advanced fields.
 
@@ -411,7 +411,7 @@ Interface language, voice and formula language are independent. Formula conversi
 
 **BYOK:** text and the selected credential are sent directly to the configured HTTPS endpoint, which may forward text to upstream services. Review the provider, intermediary and account policies yourself. This plugin cannot verify or enforce no-training or zero data retention for BYOK. Consent is configuration-specific and off by default; HTTP redirects are not followed. API keys are read from SecretStorage or a file outside the vault, not stored in profile data. Export still requires its separate confirmation; failed BYOK synthesis requests are not automatically retried.
 
-New installations start with system speech; existing engine choices are preserved. In `Local CosyVoice` mode, the plugin itself does not send note or extracted PDF text to Microsoft, OpenAI, or another remote TTS service. The configured wrapper remains part of your trust boundary and may make its own network requests.
+Existing engine choices are preserved. In `Local CosyVoice` mode, the plugin itself does not send note or extracted PDF text to Microsoft, OpenAI, or another remote TTS service. The configured wrapper remains part of your trust boundary and may make its own network requests.
 
 PDF extraction uses Obsidian's bundled PDF.js and `Vault.readBinary`; the PDF file itself is not uploaded by this feature. To support PDF selection commands, the plugin temporarily keeps the selection's page number, relative in-page coordinates, and up to 2,000 characters of locator text in memory only; none of this selection locator is saved to settings or diagnostic logs. When an online speech engine is selected and its consent is enabled, extracted PDF text chunks are transmitted under the same rules as note text. Scanned or image-only PDFs need OCR before the plugin can read them.
 
@@ -626,6 +626,8 @@ Prepared audio and in-flight requests are reused within the reading session. The
 **Optional device audio reuse:** in Export and storage, **Reuse audio on this device** is off by default. It keeps online speech in device-local IndexedDB, outside the vault, for up to 24 hours / 64 MiB / 128 parts (8 MiB per part). Expired audio is removed on use, on enabled startup and every ten minutes while enabled. Matching text, model, voice, pronunciation and enabled context can reuse audio without another synthesis request. Keys are hashes; note text, titles, paths and credentials are not stored as records. The audio itself can contain sensitive content and is not encrypted by this plugin; OS backups may include it. Disabling the option or **Clear reusable device audio** clears this separate cache without deleting exports or stopping current playback. System/local-model speech and exports do not use it. Storage failure falls back to ordinary synthesis, which may incur fees. Cache reuse removes synthesis waiting on a hit, not audio loading or document parsing time.
 
 Run **Copy playback waiting-time summary** for bounded numeric, memory-only diagnostics. Nothing is uploaded or automatically saved; text, filenames and keys are excluded. Starting in 1.7.5, `sessionToPlaying` includes prior preparation for text and PDF starts; progressive PDFs also measure source waits separately. `textPreparation` and `startupCleanupWait` help identify local preparation and initial cache-cleanup waits, alongside queue, synthesis preparation, foreground wait, audio-load and part-gap timings. These phases can overlap; do not add every aggregate together. Switching sessions cancels old playback before waiting for its position save, PDF release and session-file deletion; the latest requested start wins. Playback events approximate the first sound, not physical speaker output. First synthesis still depends on the provider and network; waiting is not eliminated.
+
+In a long-wait entry, `transfer` describes the most recent relevant request attempt, which may have started as prefetch or been cancelled before completion. It records the time to the first nonempty response body chunk, observed bytes and the longest interval between two nonempty chunks. Missing timing observations are `null`. Fixed engine and buffering-mode labels help compare cases; the timings do not identify whether a delay was at the provider or on the network.
 
 ## Commands
 

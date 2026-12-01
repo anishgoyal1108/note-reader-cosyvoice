@@ -19,8 +19,7 @@ function recurringEdges(pages) {
   }
   return new Set([...counts].filter(([, count]) => count >= 2).map(([key]) => key));
 }
-function ancillaryLayout(items, viewport, rules = [], repeated = new Set()) {
-  const layout = extractPdfTextLayout(items, { viewport });
+function ancillaryLayout(items, viewport, rules = [], repeated = new Set(), layout = extractPdfTextLayout(items, { viewport })) {
   const headers = [], glossary = [];
   if (!viewport?.height || !viewport?.width) return { layout, headers, glossary };
   for (const line of layout.lines) {

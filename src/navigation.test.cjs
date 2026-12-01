@@ -70,6 +70,36 @@ function fixture(chunks = ['First.', 'Second.', 'Third.', 'Fourth.'], options = 
   return { plugin, session, events, requests };
 }
 
+for (const completion of ['success','failure']) test(`late ${completion} position writes cannot cancel a new reading session`, async () => {
+  const {plugin, session, requests} = fixture(['Public old sentence.']);
+  const saving = deferred(), release = deferred();
+  const save = async old => {
+    assert.equal(old,session);
+    saving.resolve();await release.promise;
+  };
+  plugin.playPreparedAudio = async () => {};
+  if (completion === 'success') plugin.clearSessionReadingPosition = save;
+  else plugin.saveSessionReadingPosition = save;
+  const run = plugin.runSpeechSession(session);await tick();
+  const first=requests.get('0:0');
+  if (completion === 'success') first.resolve({});
+  else first.reject(new Error('Public test synthesis failure'));
+  await saving.promise;
+  await plugin.stopReading({ silent:true,deferCleanup:true });
+  const current=plugin.createSpeechSession(['Public new sentence.'],'New',{
+    speechEngine:'openrouter-tts',engineLabel:'Public test',prefetchChunks:0,
+  });
+  plugin.activeSession=current;
+  const audio=plugin.currentAudio={pause:()=>assert.fail('New audio paused by old session'),removeAttribute(){},load(){}};
+  const request={destroy:()=>assert.fail('New request cancelled by old session')};
+  plugin.currentRequests.add(request);
+  release.resolve();await run;
+  // Even a late explicit cancellation must only release resources owned by the old session.
+  await plugin.cancelSessionOperations(session);
+  assert.equal(plugin.activeSession,current);assert.equal(plugin.currentAudio,audio);
+  assert.equal(plugin.currentRequests.has(request),true);
+});
+
 test('Next starts the target before the old synthesis finishes; stale errors do not stop playback', async () => {
   const { plugin, session, events, requests } = fixture();
   const before = notices.length;

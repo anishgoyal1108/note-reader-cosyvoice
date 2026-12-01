@@ -39,7 +39,8 @@ test('slow feedback counts only the foreground wait, excludes pause time and rec
   assert.match(waitLabel(f.wait.view(),'chinese'),/第 2 次请求/);
   f.wait.forget(next);f.advance(300);f.wait.end(t,true);
   const row=f.timings.snapshot().longWaits[0];
-  assert.deepEqual(row,{ms:22300,responseMs:17000,receiveMs:2000,retryWaitMs:3000,otherMs:300,attempts:2,manualRetries:0,completed:1});
+  assert.deepEqual(row,{ms:22300,responseMs:17000,receiveMs:2000,retryWaitMs:3000,otherMs:300,attempts:2,manualRetries:0,completed:1,
+    transfer:{attempt:2,firstDataMs:null,receivedBytes:0,maxBetweenDataMs:null}});
   for(let i=0;i<12;i++)f.timings.recordLongWait({...row,text:'not retained'});
   assert.equal(f.timings.snapshot().longWaits.length,8);assert.doesNotMatch(JSON.stringify(f.timings.snapshot()),/not retained/);
   assert.equal(f.wait.view(),null);assert.equal(f.timers.size,0);
@@ -199,6 +200,48 @@ test('HTTP 429 backoff is visible, never manually bypassed, and existing automat
   assert.equal(f.wait.view().stage,'limited');assert.equal(f.wait.retry(previous),false);assert.equal(f.requests.length,1);
   f.advance(2000);wake();await tick();assert.equal(f.wait.view().attempt,2);
   f.success(f.requests[1]);await op;assert.equal(f.timings.snapshot().counts.httpAutomaticRetry,1);
+}));
+
+test('automatic retries honor pause and a newer cooldown from another request',()=>transportCase(async f=>{
+  const key='0:0';
+  f.wait.begin(key);
+  const backoffs=[];
+  f.plugin.waitForRemoteRetry=(_s,delay)=>new Promise(resolve=>backoffs.push({delay,resolve}));
+  f.plugin.updateStatus=()=>{};
+  f.session.preparationPool.pause=()=>{};
+  const a=f.start(key,'one'), b=f.start('0:1','two');
+  const ra=f.reply(f.requests[0],429);ra.emit('end');await tick();
+  f.advance(1000);
+  const rb=f.reply(f.requests[1],429);rb.emit('end');await tick();
+  // Both attempts are backed off until at least 3000ms, not 2000ms.
+  await f.pluginClass.prototype.pauseOrResume.call(f.plugin);
+  assert.deepEqual(backoffs.map(item=>item.delay),[2000,2000]);
+  f.advance(1000);backoffs[0].resolve();await tick();
+  assert.equal(f.requests.length,2);
+  await f.pluginClass.prototype.pauseOrResume.call(f.plugin);await tick();
+  f.advance(999);await tick();assert.equal(f.requests.length,2);
+  f.advance(1);await tick();assert.equal(f.requests.length,3);
+  f.success(f.requests[2]);f.wait.end(f.wait.target,true);
+  await a;assert.equal(f.requests.length,3);
+  f.session.stopped=true;
+  backoffs[1].resolve();await assert.rejects(b,/Reading stopped/);
+  assert.equal(f.requests.length,3);
+}));
+
+test('transfer metrics distinguish the first data, bytes and gaps without retaining response contents',()=>transportCase(async f=>{
+  Object.assign(f.session,{speechEngine:'mimo-tts',bufferMode:'continuous'});
+  const key='1:0',target=f.wait.begin(key),op=f.start(key,'one'),req=f.requests[0];
+  f.advance(1000);const res=f.reply(req);
+  f.advance(2000);res.emit('data',Buffer.from('hidden'));
+  f.advance(3500);res.emit('data',Buffer.alloc(0));
+  f.advance(1500);res.emit('data',Buffer.from(' sample'));
+  f.advance(2500);res.emit('data',Buffer.from(' audio'));
+  res.complete=true;res.emit('end');await op;f.wait.end(target,true);
+  const snapshot=f.timings.snapshot(),row=snapshot.longWaits[0];
+  assert.deepEqual(row.transfer,{attempt:1,firstDataMs:3000,receivedBytes:19,maxBetweenDataMs:5000});
+  assert.equal(row.engine,'mimo-tts');assert.equal(row.mode,'continuous');
+  assert.doesNotMatch(JSON.stringify(snapshot),/hidden|sample|1:0/);
+  row.transfer.receivedBytes=0;assert.equal(f.timings.snapshot().longWaits[0].transfer.receivedBytes,19);
 }));
 
 test('an early socket or incomplete response close settles without an indefinitely pending promise',()=>transportCase(async f=>{

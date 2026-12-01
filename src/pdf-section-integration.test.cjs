@@ -5,6 +5,41 @@ const loaded={exports:{}};let pdf;
 new Function('require','module','exports',fs.readFileSync(`${__dirname}/../main.js`,'utf8'))(
   name=>name==='obsidian'?{Plugin:class{},ItemView:class{},Modal:class{},PluginSettingTab:class{},Setting:class{},Notice:class{},
     loadPdfJs:async()=>({getDocument:()=>({promise:Promise.resolve(pdf)})})}:require(name),loaded,loaded.exports);
+
+for (const paused of [false,true]) test(`PDF parsing cannot overwrite ${paused ? 'paused' : 'preparing'} playback before the first audio`,async()=>{
+  const plugin=Object.create(loaded.exports.default.prototype);
+  const file={extension:'pdf',path:'public.pdf',stat:{size:100,mtime:1}};
+  let unblock, synthesize, started;
+  const pagesReady=new Promise(r=>unblock=r), audio=new Promise(r=>synthesize=r), synthesisStarted=new Promise(r=>started=r);
+  pdf={numPages:24,getPage:async n=>{
+    if(n>1)await pagesReady;
+    const items=Array.from({length:12},(_,i)=>({str:`Public example page ${n}. This is sample sentence ${i}.`,
+      width:320,height:12,transform:[12,0,0,12,50,700-i*16]}));
+    return {getTextContent:async()=>({items}),getViewport:()=>({width:600,height:800}),cleanup(){}};
+  },destroy:async()=>{}};
+  plugin.app={vault:{readBinary:async()=>new ArrayBuffer(0)}};
+  plugin.settings={...loaded.exports.__test.createDefaultSettings(),cleanupCache:false,pdfSkipHeaders:false};
+  plugin.sequence=0;plugin.activeSession=null;
+  plugin.readerState=loaded.exports.__test.createReaderState();
+  plugin.renderReaderViews=()=>{};
+  plugin.saveSessionReadingPosition=async()=>{};
+  plugin.getSpeechConfiguration=()=>({speechEngine:'local-cosyvoice',engineLabel:'Test',chunkLimits:[100,160],prefetchChunks:0});
+  plugin.queuePrepareChunk=async()=>{started();await audio;return {};};
+  plugin.playPreparedAudio=()=>assert.fail('First audio is held until after Stop');
+  const run=plugin.readCurrentPdf(file,{keepControls:true});
+  await synthesisStarted;
+  const session=plugin.activeSession;
+  if(paused)await plugin.pauseOrResume();
+  const before=plugin.readerState.progress;
+  unblock();await session.producerPromise;
+  assert.deepEqual(session.pdfPageProgress,{pdfPage:24,pdfPages:24});
+  assert.equal(plugin.readerState.phase,paused?'paused':'synthesizing');
+  assert.equal(plugin.readerState.isPaused,paused);
+  assert.equal(plugin.readerState.canPause,true);
+  assert.equal(plugin.readerState.currentChunk,1);
+  assert.equal(plugin.readerState.progress,before);
+  await plugin.stopReading({silent:true});synthesize();await run;
+});
 test('PDF section extraction respects exact same-page and cross-page boundaries without TTS',async()=>{
   const plugin=Object.create(loaded.exports.default.prototype), requested=[];
   const file={extension:'pdf',path:'public.pdf',stat:{size:100,mtime:1}};

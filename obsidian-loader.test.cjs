@@ -2219,7 +2219,7 @@ assert.deepStrictEqual(chunkNavigationCalls, [-1, 1]);
   freshPlugin.loadData = async () => null;
   freshPlugin.saveData = async () => {};
   await freshPlugin.loadSettings();
-  assert.equal(freshPlugin.settings.speechEngine, 'system-tts');
+  assert.equal(freshPlugin.settings.speechEngine, ['win32','darwin'].includes(require('node:os').platform()) ? 'system-tts' : 'unconfigured');
   freshPlugin.loadData = async () => ({ speechEngine: 'local-cosyvoice' });
   await freshPlugin.loadSettings();
   assert.equal(freshPlugin.settings.speechEngine, 'local-cosyvoice');

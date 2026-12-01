@@ -2,6 +2,7 @@
 
 // UI state only: switching methods never clears a saved provider configuration.
 function methodFor(engine, mobile = false) {
+  if (engine === 'unconfigured') return 'unconfigured';
   if (engine === (mobile ? 'system' : 'system-tts')) return 'system';
   if (engine === (mobile ? 'remote-cosyvoice' : 'local-cosyvoice')) return 'local';
   return 'online';
@@ -49,24 +50,32 @@ function renderEngineChoice(parent, tab, Setting, mobile, labels) {
   const localReady = mobile ? settings.remoteConsent && settings.remoteEndpoint : labels.localReady;
   const systemReady = mobile ? Boolean(globalThis.speechSynthesis?.getVoices?.().length)
     : Boolean(plugin.systemVoicesReady && plugin.systemVoices?.length);
+  const systemAvailable = labels.systemAvailable !== false;
   const ready = method === 'system' ? systemReady : (method === 'local' ? localReady : onlineReady);
   const start = disclosure(parent, t('Quick start', '快速开始'), !tab.setupCompleted && !ready);
   tab.quickStart = start;
-  new Setting(start).setName(t('System speech', '系统语音'))
+  const systemHelp = new Setting(start).setName(t('System speech', '系统语音'));
+  if (systemAvailable) systemHelp
     .setDesc(t('No API key required. Uses available device voices; voice quality and availability vary.', '无需 API 密钥，使用设备可用音色；音质和可用性因设备而异。'))
     .addButton(button => control(button).setButtonText(t('Use system speech', '使用系统语音')).onClick(() => change(mobile ? 'system' : 'system-tts')));
+  else systemHelp.setDesc(t('System speech is only available on Windows and macOS. No online service is selected automatically.',
+    '系统语音仅支持 Windows 和 macOS；插件不会自动选择在线服务。'));
   new Setting(parent).setName(t('Reading method', '朗读方式'))
-    .setDesc(method === 'system' ? t('No API key required. Voices depend on your device.', '无需 API 密钥，可用音色取决于设备。')
+    .setDesc(method === 'unconfigured' ? t('Choose a speech method to get started.', '请先选择一种朗读方式。')
+      : method === 'system' ? t('No API key required. Voices depend on your device.', '无需 API 密钥，可用音色取决于设备。')
       : method === 'local' ? (mobile ? t('Connect to your own HTTPS speech service; text leaves this device.', '连接自建 HTTPS 语音服务，文本会离开此设备。')
         : t('Requires a configured local speech model and wrapper.', '需要已配置的本地语音模型和包装脚本。'))
       : t('Uses your service account. Text is sent to the selected provider; charges may apply.', '使用你的服务商账号；文本发送给所选服务，可能计费。'))
-    .addDropdown(dropdown => control(dropdown)
-      .addOption('system', t('System speech', '系统语音'))
-      .addOption('online', t('Online speech', '在线语音'))
-      .addOption('local', mobile ? t('Self-hosted service', '自建服务') : t('Local model', '本地模型'))
-      .setValue(method).onChange(value => {
-        if (groups[value]) return change(tab.engineChoices[value] || groups[value][0][0]);
-      }));
+    .addDropdown(dropdown => {
+      control(dropdown);
+      if (method === 'unconfigured') dropdown.addOption('unconfigured', t('Choose a reading method', '选择朗读方式'));
+      if (systemAvailable || method === 'system') dropdown.addOption('system', t('System speech', '系统语音'));
+      dropdown.addOption('online', t('Online speech', '在线语音'))
+        .addOption('local', mobile ? t('Self-hosted service', '自建服务') : t('Local model', '本地模型'))
+        .setValue(method).onChange(value => {
+          if (groups[value] && (systemAvailable || value !== 'system')) return change(tab.engineChoices[value] || groups[value][0][0]);
+        });
+    });
   if (method === 'online') new Setting(parent).setName(t('Speech service', '语音服务'))
     .addDropdown(dropdown => {
       control(dropdown);
