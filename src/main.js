@@ -1,7 +1,7 @@
 const { ItemView, MarkdownView, Menu, Modal, Notice, Plugin, PluginSettingTab, SecretComponent, Setting: ObsidianSetting, getLanguage, loadPdfJs, moment, setIcon } = require('obsidian');
 const { LANGUAGES, translate: translateInterface, localizedSetting } = require('./i18n');
 const { PlaybackTimings, PreparationPool } = require('./preparation-pool');
-const { audioCacheKey, deviceCacheFor, addDeviceCacheSettings, startDeviceCacheMaintenance, MAX_ITEM_BYTES } = require('./device-audio-cache');
+const { audioCacheKey, validAudioId, deviceCacheFor, addDeviceCacheSettings, startDeviceCacheMaintenance, MAX_ITEM_BYTES } = require('./device-audio-cache');
 const { PAGES, createSettingsPages, createSettingsHeader } = require('./settings-pages');
 const { resetPageSettings } = require('./settings-reset');
 const { ELEVENLABS_MODELS, ELEVENLABS_VOICES, isElevenLabsModel } = require('./openrouter-elevenlabs');
@@ -62,7 +62,7 @@ const { bindOverallSeek } = require('./overall-seek');
 const { bindTimelineKeys, getKeyboardSeekDeltaSeconds, isSpaceKeyEvent, KEYBOARD_SEEK_SECONDS, plainPlaybackKey } = require('./playback-keyboard');
 const { listeningMode, planListeningBuffer } = require('./listening-buffer');
 const { BufferingHint, renderBufferingHint } = require('./buffering-hint');
-const { kindFor, toggleFollowing, updateFollowButton } = require('./reading-follow');
+const { kindFor, followState, resetFollowPause, toggleFollowing, updateFollowButton } = require('./reading-follow');
 const { locateReading } = require('./locate-reading');
 const { MIMO_ENDPOINT, MIMO_DEFAULTS, MIMO_VOICES, MIMO_MAX_CHUNK_CHARS, normalizeMimoSettings, buildMimoRequestBody, decodeMimoAudio } = require('./mimo-tts');
 const { BYOK_DEFAULTS, normalizeByokSettings, getByokProfile, getByokConfigurationError, assertByokAuthorized, buildByokRequest, safeByokRequestError } = require('./byok-tts');
@@ -76,10 +76,13 @@ const {
 const {
   createReadingAnchor,
   normalizeReadingPositions,
-  normalizeAnchorText,
   removeReadingPosition,
   sliceTextFromReadingPosition,
   sliceOriginalTextFromReadingPosition,
+  slicePdfReadingPosition,
+  cachedAudioCheckpoint,
+  sameCheckpointChunk,
+  splitResumedChunks,
   upsertReadingPosition,
   historyMode,
   settingsForStorage,
@@ -2574,7 +2577,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       void this.runUserAction('Open voice reader', () => this.openPreferredReader());
     });
     this.register(() => clearAppearance(this));
-    this.register(() => { this.pdfOutlineModal?.close(); this.pdfOutlineCache?.clear(); });
+    this.register(() => { this.pdfOutlineModal?.close(); this.pdfOutlineCache?.clear(); this.pdfPagePreviewModal?.close(); });
     this.register(() => this.copilotChatModal?.close());
     this.addCommand({
       id: 'read-copilot-chat', name: 'Read saved Copilot chat',
@@ -2594,6 +2597,23 @@ class CosyVoiceReaderPlugin extends Plugin {
         const ticket = this.activeSession?.readingWait?.view()?.ticket;
         if (!ticket) return false;
         if (!checking) this.confirmReadingRetry(ticket);
+        return true;
+      },
+    });
+    this.addCommand({
+      id: 'replay-current-sentence', name: translateInterface(this.settings.settingsLanguage, 'Replay current sentence', '重听本句'),
+      checkCallback: checking => {
+        const time = this.getCurrentSentenceStart();
+        if (time === null) return false;
+        return checking || this.seekCurrentAudioToTime(time);
+      },
+    });
+    this.addCommand({
+      id: 'preview-pdf-page-speech', name: translateInterface(this.settings.settingsLanguage, 'Preview the current PDF page for reading', '预览 PDF 本页朗读文本'),
+      checkCallback: checking => {
+        const view = this.app.workspace.activeLeaf?.view;
+        if (!isPdfFile(view?.file) || !require('./pdf-page-preview').pdfPagePreviewRequest(view)) return false;
+        if (!checking) this.openPdfPagePreview(view);
         return true;
       },
     });
@@ -3201,6 +3221,7 @@ class CosyVoiceReaderPlugin extends Plugin {
     this.renderStatusBar(model);
     for (const v of this.readerViews || []) v.updateReadingWait?.(model);
     for (const v of this.nativeToolbars?.toolbars?.values() || []) v.updateReadingWait?.(model);
+    this.miniOutline?.updateReadingWait(model);
   }
 
   confirmReadingRetry(ticket) {
@@ -3281,6 +3302,14 @@ class CosyVoiceReaderPlugin extends Plugin {
     const sentence = audio?.noteReaderSessionId === session.id && audio.noteReaderChunkIndex === index
       ? sentenceAtTime(audio.noteReaderSentenceCues, audio.currentTime) : null;
     return { index, sentence };
+  }
+
+  getCurrentSentenceStart() {
+    const audio = this.currentAudio, session = this.activeSession;
+    if (!audio || audio.ended || audio.noteReaderFinished || !this.readerState?.canSeek || !this.isActive(session)
+      || audio.noteReaderPartIndex !== (session.currentPartIndex || 0)) return null;
+    const time = this.getCurrentReadingHighlight()?.sentence?.time;
+    return Number.isFinite(audio.duration) && Number.isFinite(time) && time >= 0 && time < audio.duration ? time : null;
   }
 
   async activateDocumentView(options = {}) {
@@ -3786,7 +3815,7 @@ class CosyVoiceReaderPlugin extends Plugin {
     }
     await this.activateControlView();
     await this.startReading(text, `${file.basename || file.name || 'HTML'} (HTML: ${getAudioExportScopeLabel(this.settings.settingsLanguage, scope)})`, {
-      file, plainText: true, sourceKind: 'html', skipReadingPosition: scope === 'selection',
+      file, plainText: true, sourceKind: 'html', skipReadingPosition: scope === 'selection', resumePosition: options.resumePosition,
     });
   }
 
@@ -4759,7 +4788,8 @@ class CosyVoiceReaderPlugin extends Plugin {
       return;
     }
 
-    if (this.activeSession?.filePath === position.filePath && this.currentAudio) {
+    if (this.activeSession?.filePath === position.filePath && this.activeSession.kind !== 'audio-export'
+      && !this.activeSession.skipReadingPosition && this.currentAudio) {
       if (this.pauseRequested || this.currentAudio.paused) await this.pauseOrResume();
       return;
     }
@@ -4783,10 +4813,10 @@ class CosyVoiceReaderPlugin extends Plugin {
       return;
     }
     const rawText = view.editor.getValue();
-    const clean = value => normalizeAnchorText(this.settings.stripMarkdown
-      ? sanitizeTextForSpeech(value, academicOptions(this.settings)) : normalizeLineBreaks(value).trim());
+    const clean = value => this.settings.stripMarkdown
+      ? sanitizeTextForSpeech(value, academicOptions(this.settings)) : normalizeLineBreaks(value).trim();
     const fullText = clean(rawText);
-    let resumeSlice = sliceTextFromReadingPosition(fullText, position);
+    const resumeSlice = sliceOriginalTextFromReadingPosition(fullText, position);
     if (!resumeSlice.matched) {
       new Notice(this.settings.settingsLanguage === 'chinese'
         ? '原朗读位置已变化，无法可靠定位。请从头朗读或重新选择起点。'
@@ -4799,7 +4829,8 @@ class CosyVoiceReaderPlugin extends Plugin {
     }
     const configuration = this.getSpeechConfiguration();
     if (!configuration) return;
-    const readingChunks = splitTextForSpeechChunks(resumeSlice.text, configuration.chunkLimits);
+    const readingChunks = splitResumedChunks(resumeSlice.text, configuration.chunkLimits,
+      this.settings.persistentAudioCache ? position.cachedAudio : null);
     const markdownSource = buildMarkdownSource(rawText,
       [fullText.slice(0, resumeSlice.offset), ...readingChunks], clean, { filePath: file.path });
     if (markdownSource) markdownSource.ranges.shift();
@@ -4809,6 +4840,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       sourceKind: 'markdown',
       readingChunks,
       markdownSource,
+      resumePosition: position,
     });
   }
 
@@ -4837,14 +4869,23 @@ class CosyVoiceReaderPlugin extends Plugin {
     if (session.lastCompletedChunkIndex === chunkIndex && chunkIndex + 1 < session.chunks.length) {
       chunkIndex += 1;
     }
-    const anchor = createReadingAnchor(session.chunks[chunkIndex]);
+    const chunk = session.chunks[chunkIndex];
+    const anchor = createReadingAnchor(chunk);
     if (!anchor) {
       return false;
     }
+    const audio = this.activeSession === session && chunkIndex === session.currentChunkIndex && !session.seekTarget ? this.currentAudio : null;
+    const partIndex = session.currentPartIndex || 0;
+    const audioTime = audio?.currentTime || 0;
+    const cachedAudio = this.settings.persistentAudioCache && validAudioId(audio?.noteReaderAudioId)
+      && Number.isFinite(audio.duration) && audioTime > 0 && audioTime < audio.duration && !audio.ended && audio.noteReaderSessionId === session.id
+      && audio.noteReaderChunkIndex === chunkIndex && audio.noteReaderPartIndex === partIndex
+      && !Number.isInteger(session.requestedChunkIndex) && !session.chunkFootnotes?.[chunkIndex]
+      && (!session.pdfContentScope || session.pdfContentScope === 'body')
+      ? cachedAudioCheckpoint(chunk, audio.noteReaderAudioId, speechPartOffset(chunk, getSpeechParts(session, chunkIndex), partIndex),
+        session.openingChunks?.has(chunkIndex)) : null;
     this.settings.readingPositions = upsertReadingPosition(this.settings.readingPositions, {
-      anchor,
-      audioTime: this.activeSession === session && this.currentAudio ? this.currentAudio.currentTime : 0,
-      partIndex: session.currentPartIndex || 0,
+      anchor, audioTime, partIndex, cachedAudio,
       chunkIndex,
       fileMtime: session.fileMtime,
       filePath: session.filePath,
@@ -5144,6 +5185,18 @@ class CosyVoiceReaderPlugin extends Plugin {
     }
   }
 
+  openPdfPagePreview(view) {
+    const { pdfPagePreviewRequest, PdfPagePreviewModal } = require('./pdf-page-preview');
+    const request = pdfPagePreviewRequest(view);
+    if (!request) {
+      new Notice(translateInterface(this.settings.settingsLanguage, 'The PDF page is not ready.', 'PDF 页面尚未就绪。'));
+      return;
+    }
+    this.pdfPagePreviewModal?.close();
+    this.pdfPagePreviewModal = new PdfPagePreviewModal(this, request);
+    this.pdfPagePreviewModal.open();
+  }
+
   async readCurrentPdf(pdfFile = null, options = {}) {
     const preparationStarted = (this.playbackTimings ||= new PlaybackTimings()).now();
     const file = pdfFile || (
@@ -5162,7 +5215,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       && getPdfFileIdentity(file) === options.selectionContext.filePath
       ? options.selectionContext
       : null;
-    const resumePosition = options && options.resumePosition
+    const resumePosition = !selectionContext && !outlineRange && options.resumePosition
       && getPdfFileIdentity(file) === options.resumePosition.filePath
       ? options.resumePosition
       : null;
@@ -5199,6 +5252,7 @@ class CosyVoiceReaderPlugin extends Plugin {
     session.pdfOutlineRange = outlineRange;
     session.preparationStarted = preparationStarted;
     session.resumingPosition = Boolean(resumePosition);
+    session.resumePosition = this.settings.persistentAudioCache && resumePosition?.cachedAudio ? resumePosition : null;
     session.pdfContentScope = ['glossary', 'footnotes'].includes(options.contentScope) ? options.contentScope : 'body';
     this.activeSession = session;
     this.updateStatus('PDF text extraction', {
@@ -5246,8 +5300,14 @@ class CosyVoiceReaderPlugin extends Plugin {
     await playback;
   }
 
+  preparePdfPageSpeechText(pageText, settings = this.settings) {
+    return settings.stripMarkdown ? sanitizeTextForSpeech(pageText, academicOptions(settings)) : normalizeLineBreaks(pageText).trim();
+  }
+
   async producePdfSpeechChunks(file, session, selectionContext, chunkLimits) {
-    let chunker = createPdfSpeechChunker(chunkLimits);
+    let chunker;
+    const checkpoint = session.resumePosition?.cachedAudio;
+    const savedAnchor = session.resumingPosition ? selectionContext?.selectedText : '';
     let inFootnotes = false;
     let readableTextLength = 0;
     let selectionFallbackNotified = false;
@@ -5258,19 +5318,24 @@ class CosyVoiceReaderPlugin extends Plugin {
         if (!this.isActive(session)) {
           return;
         }
-        if (session.resumingPosition && selectionContext && pageInfo.pageNumber === selectionContext.pageNumber
-          && session.pdfSelectionMatched === false) {
-          throw new Error('Saved PDF position could not be matched. Select a new starting point.');
+        const settings = session.synthesisSettings || this.settings;
+        let text = this.preparePdfPageSpeechText(pageText, settings);
+        if (!chunker && savedAnchor) {
+          const match = pageInfo.pageNumber === selectionContext.pageNumber && slicePdfReadingPosition(text, { anchor: savedAnchor });
+          if (!match?.matched) throw new Error(translateInterface(settings.settingsLanguage,
+            'Saved PDF position could not be matched. Select a new starting point.', '无法可靠定位上次的 PDF 朗读位置，请重新选择起点。'));
+          text = match.text;
+          session.pdfResumeAnchorMatched = true;
         }
-        if (Boolean(pageInfo.footnote) !== inFootnotes) {
+        if (!chunker) {
+          inFootnotes = Boolean(pageInfo.footnote);
+          chunker = createPdfSpeechChunker(chunkLimits, checkpoint && session.pdfResumeAnchorMatched && !inFootnotes
+            ? { length: checkpoint.length, matches: text => sameCheckpointChunk(text, checkpoint) } : null);
+        } else if (Boolean(pageInfo.footnote) !== inFootnotes) {
           this.appendSessionChunks(session, chunker.finish());
           chunker = createPdfSpeechChunker(chunkLimits);
           inFootnotes = Boolean(pageInfo.footnote);
         }
-        const settings = session.synthesisSettings || this.settings;
-        const text = settings.stripMarkdown
-          ? sanitizeTextForSpeech(pageText, academicOptions(settings))
-          : normalizeLineBreaks(pageText).trim();
         readableTextLength += text.length;
         this.appendSessionChunks(session, chunker.push(text, { pageNumber: pageInfo.pageNumber, footnote: inFootnotes }));
 
@@ -5280,7 +5345,6 @@ class CosyVoiceReaderPlugin extends Plugin {
           && session.pdfSelectionMatched === false
           && !selectionFallbackNotified
         ) {
-          if (session.resumingPosition) throw new Error('Saved PDF position could not be matched. Select a new starting point.');
           selectionFallbackNotified = true;
           new Notice(
             `CosyVoice PDF: the selected text could not be matched exactly. Reading from the start of page ${selectionContext.pageNumber}.`,
@@ -5291,7 +5355,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       reportProgress: true,
       outlineRange: session.pdfOutlineRange,
       contentScope: session.pdfContentScope,
-      selectedText: selectionContext ? selectionContext.selectedText : '',
+      selectedText: !savedAnchor && selectionContext ? selectionContext.selectedText : '',
       selectionPosition: selectionContext ? selectionContext.selectionPosition : null,
       startPageNumber: session.pdfOutlineRange?.startPage || (selectionContext ? selectionContext.pageNumber : 1),
       sentenceStart: selectionContext?.sentenceStart === true,
@@ -5301,7 +5365,7 @@ class CosyVoiceReaderPlugin extends Plugin {
     if (!this.isActive(session)) {
       return;
     }
-    this.appendSessionChunks(session, chunker.finish());
+    if (chunker) this.appendSessionChunks(session, chunker.finish());
     if (!readableTextLength || !session.chunks.length) {
       if (session.pdfContentScope === 'glossary' || session.pdfContentScope === 'footnotes') {
         const zh = this.settings.settingsLanguage === 'chinese';
@@ -5361,7 +5425,11 @@ class CosyVoiceReaderPlugin extends Plugin {
         throw new Error(`This PDF has more than ${PDF_MAX_PAGES} pages. Split it before reading.`);
       }
 
-      const requestedStartPage = Math.floor(Number(options.startPageNumber) || 1);
+      const onlyPage = options.onlyPageNumber;
+      if (onlyPage != null && (!Number.isSafeInteger(onlyPage) || onlyPage < 1 || onlyPage > totalPages)) {
+        throw new Error('The requested PDF page is unavailable.');
+      }
+      const requestedStartPage = onlyPage ?? (Math.floor(Number(options.startPageNumber) || 1));
       const startPageNumber = Math.max(1, Math.min(totalPages, requestedStartPage));
       const selectedText = String(options.selectedText || '').trim();
 
@@ -5394,7 +5462,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       let textLength = 0;
       const pdfEncodingContext = new Set();
 
-      const endPageNumber = Math.min(totalPages, options.outlineRange?.endPage || totalPages);
+      const endPageNumber = onlyPage ?? Math.min(totalPages, options.outlineRange?.endPage || totalPages);
       for (let pageNumber = startPageNumber; pageNumber <= endPageNumber; pageNumber += 1) {
         if (!isCurrent()) {
           return '';
@@ -5536,18 +5604,14 @@ class CosyVoiceReaderPlugin extends Plugin {
       }
       return collectText ? joinPdfPageText(pageTexts) : '';
     } finally {
-      const ownsLoadingTask = session.pdfLoadingTask === loadingTask;
-      if (ownsLoadingTask) {
+      if (session.pdfLoadingTask === loadingTask) {
         session.pdfLoadingTask = null;
-      }
-      try {
-        if (pdfDocument && typeof pdfDocument.destroy === 'function') {
-          await pdfDocument.destroy();
-        } else if (ownsLoadingTask && loadingTask && typeof loadingTask.destroy === 'function') {
-          loadingTask.destroy();
+        try {
+          if (pdfDocument && typeof pdfDocument.destroy === 'function') await pdfDocument.destroy();
+          else await loadingTask.destroy?.();
+        } catch (error) {
+          console.warn(`[${PLUGIN_ID}] Could not release PDF resources`, error);
         }
-      } catch (error) {
-        console.warn(`[${PLUGIN_ID}] Could not release PDF resources`, error);
       }
     }
   }
@@ -5632,7 +5696,8 @@ class CosyVoiceReaderPlugin extends Plugin {
     const speechRaw = options.sourceKind === 'markdown' && this.settings.stripMarkdown && typeof options.sourceText === 'string'
       ? require('./markdown-syntax').maskMarkdownNonSpeech(options.sourceText).slice(options.sourceOffset || 0, (options.sourceOffset || 0) + rawText.length)
       : rawText;
-    const text = options.plainText || options.sourceKind === 'html' ? this.prepareHtmlSpeechText(speechRaw)
+    const text = options.resumePosition ? rawText
+      : options.plainText || options.sourceKind === 'html' ? this.prepareHtmlSpeechText(speechRaw)
       : this.settings.stripMarkdown
       ? sanitizeTextForSpeech(speechRaw, academicOptions(this.settings))
       : normalizeLineBreaks(rawText).trim();
@@ -5653,7 +5718,9 @@ class CosyVoiceReaderPlugin extends Plugin {
     this.pauseRequested = false;
 
     const split = options.pdfText ? splitPdfSpeechChunks : splitTextForSpeechChunks;
-    let chunks = options.readingChunks || split(text, configuration.chunkLimits);
+    const resumePosition = this.settings.persistentAudioCache && options.resumePosition?.cachedAudio ? options.resumePosition : null;
+    let chunks = options.readingChunks || (resumePosition && !options.pdfText
+      ? splitResumedChunks(text, configuration.chunkLimits, resumePosition.cachedAudio) : split(text, configuration.chunkLimits));
     const selectedPages = options.pdfSelection?.selectionLayout;
     let selectionPageNumbers;
     if (selectedPages?.length) {
@@ -5684,6 +5751,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       markdownSource,
     });
     session.preparationStarted = preparationStarted;
+    session.resumePosition = resumePosition;
 
     session.webContext = options.webContext;
     if (selectedPages?.length) {
@@ -5749,13 +5817,13 @@ class CosyVoiceReaderPlugin extends Plugin {
       concurrency: isOnlineSpeechEngine(session.speechEngine) && session.speechEngine !== 'edge-tts' ? 2 : 1,
       maxEntries: 256, timings,
     });
-    const getPreparedChunk = (index, part = 0, foreground = false) => {
+    const getPreparedChunk = (index, part = 0, foreground = false, restored = null) => {
       planSpeechParts(session, index, foreground && !session.seekTarget);
       const key = `${index}:${part}`;
       if (foreground) pool.select(key);
       return pool.get(key, async () => {
         const started = timings.now();
-        const prepared = await this.queuePrepareChunk(getSpeechParts(session, index)[part], index, session, part);
+        const prepared = restored || await this.queuePrepareChunk(getSpeechParts(session, index)[part], index, session, part);
         session.preparationLatencies.push(timings.now() - started);
         if (session.preparationLatencies.length > 16) session.preparationLatencies.shift();
         return prepared;
@@ -5767,7 +5835,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       });
     };
     session.prepareAvailableChunks = () => {
-      if (!this.isActive(session) || Number.isInteger(session.requestedChunkIndex)
+      if (!this.isActive(session) || session.resumePosition || Number.isInteger(session.requestedChunkIndex)
         || session.seekTarget || this.pauseRequested || !Number.isInteger(session.prefetchBaseIndex)) {
         return;
       }
@@ -5828,6 +5896,22 @@ class CosyVoiceReaderPlugin extends Plugin {
           break;
         }
 
+        let restored = null;
+        if (session.resumePosition) {
+          const position = session.resumePosition;
+          if (index === 0 && part === 0) {
+            restored = await this.waitForSessionOperation(session, this.prepareCachedResume(session, position));
+          }
+          session.resumePosition = null;
+          if (!this.isActive(session)) break;
+          if (Number.isInteger(session.requestedChunkIndex)) continue;
+          if (restored) {
+            part = position.partIndex;
+            planSpeechParts(session, index, false, position.cachedAudio.opening);
+            session.seekTarget = { index, part, time: position.audioTime, exactResume: true };
+          }
+        }
+
         session.currentChunkIndex = index;
         session.currentPartIndex = part;
         if (session.lastCompletedChunkIndex === index) session.lastCompletedChunkIndex = null;
@@ -5836,7 +5920,7 @@ class CosyVoiceReaderPlugin extends Plugin {
         const reused = Boolean(previousState);
         const waitStarted = timings.now();
         const targetWait = previousState !== 'ready' ? wait?.begin(key) : null;
-        const preparation = getPreparedChunk(index, part, true);
+        const preparation = getPreparedChunk(index, part, true, restored);
         if (!session.seekTarget) session.prepareAvailableChunks();
         this.updateStatus(`${session.engineLabel} preparing ${index + 1}/${session.totalChunks}`, {
           preparationStatus: pool.cooldownUntil > timings.now() ? 'rate-limited'
@@ -5952,40 +6036,77 @@ class CosyVoiceReaderPlugin extends Plugin {
     if (Number.isFinite(cleanupStarted)) this.playbackTimings.record('startupCleanupWait', this.playbackTimings.now() - cleanupStarted);
     if (!this.settings.persistentAudioCache || session.kind === 'audio-export'
       || !isOnlineSpeechEngine(session.speechEngine)) return this.synthesizeChunk(chunkText, index, session, part);
-    const assertPermission = () => {
-      if (session.speechEngine === 'byok-tts') return assertByokAuthorized(getByokProfile(session.synthesisSettings || this.settings), this.settings);
-      const key = { 'edge-tts':'edgeTtsConsent', 'azure-speech':'azureSpeechConsent', 'openrouter-tts':'openRouterConsent', 'mimo-tts':'mimoConsent' }[session.speechEngine];
-      if (!key || this.settings[key] !== true || (session.synthesisSettings || this.settings)[key] !== true) throw new Error('Online speech permission is required.');
-    };
-    assertPermission();
+    this.assertAudioCachePermission(session);
     const cache = deviceCacheFor(this), token = cache.token();
-    const speechText = session.audioSpeechParts?.[index]?.[part] ?? applyTerms(chunkText, session.synthesisSettings || this.settings);
-    const context = adjacentContext(getSpeechParts(session, index), part, session.chunks?.[index - 1] || '', session.chunks?.[index + 1] || '');
-    let key;
-    try { key = await audioCacheKey(speechText, session.synthesisSettings || this.settings, context, chunkText); } catch {}
+    const key = await this.deviceAudioKey(session, index, part, chunkText);
     const cached = await cache.get(key);
-    assertPermission();
+    this.assertAudioCachePermission(session);
     if (!this.isActive(session)) throw new Error('Reading stopped.');
-    if (cached) {
-      const outputPath = path.join(this.cacheDir, `${Date.now()}-${session.id}-${index}-${part}.${getAudioExportExtension(session.speechEngine, session.synthesisSettings)}`);
-      session.files.push(outputPath);
-      await fs.promises.writeFile(outputPath, Buffer.from(cached.arrayBuffer), { mode: 0o600 });
-      if (!this.isActive(session)) {
-        if (this.settings.cleanupCache) await this.removeTempFile(outputPath);
-        throw new Error('Reading stopped.');
-      }
-      this.playbackTimings?.count('deviceCacheHit');
-      return { outputPath, url: getAudioUrlForFile(this.app.vault.adapter, this.vaultBasePath, outputPath), sentenceCues: cached.sentenceCues || [] };
-    }
+    if (cached) return this.materializeCachedAudio(cached, session, index, part);
     this.playbackTimings?.count('deviceCacheMiss');
     const prepared = await this.synthesizeChunk(chunkText, index, session, part);
+    if (!key) return prepared;
+    const audioId = require('crypto').randomBytes(16).toString('hex');
     // Cache persistence is not on the first-audio critical path.
     void fs.promises.stat(prepared.outputPath).then(async stat => {
       if (stat.size > MAX_ITEM_BYTES || !this.isActive(session)) return;
       const bytes = await fs.promises.readFile(prepared.outputPath);
-      await cache.put(key, { arrayBuffer: bufferToArrayBuffer(bytes), sentenceCues: prepared.sentenceCues }, token);
+      await cache.put(key, { arrayBuffer: bufferToArrayBuffer(bytes), sentenceCues: prepared.sentenceCues, audioId }, token);
     }).catch(() => {});
-    return prepared;
+    return { ...prepared, audioId };
+  }
+
+  assertAudioCachePermission(session) {
+    const settings = session.synthesisSettings || this.settings;
+    if (session.speechEngine === 'byok-tts') return assertByokAuthorized(getByokProfile(settings), this.settings);
+    const key = { 'edge-tts':'edgeTtsConsent', 'azure-speech':'azureSpeechConsent', 'openrouter-tts':'openRouterConsent', 'mimo-tts':'mimoConsent' }[session.speechEngine];
+    if (!key || this.settings[key] !== true || settings[key] !== true) throw new Error('Online speech permission is required.');
+  }
+
+  async deviceAudioKey(plan, index, part, chunkText) {
+    const settings = plan.synthesisSettings || this.settings;
+    const speechText = plan.audioSpeechParts?.[index]?.[part] ?? applyTerms(chunkText, settings);
+    const context = adjacentContext(getSpeechParts(plan, index), part, plan.chunks?.[index - 1] || '', plan.chunks?.[index + 1] || '');
+    try { return await audioCacheKey(speechText, settings, context, chunkText); } catch { return null; }
+  }
+
+  async materializeCachedAudio(cached, session, index, part) {
+    const outputPath = path.join(this.cacheDir, `${Date.now()}-${session.id}-${index}-${part}.${getAudioExportExtension(session.speechEngine, session.synthesisSettings)}`);
+    session.files.push(outputPath);
+    try {
+      await fs.promises.writeFile(outputPath, Buffer.from(cached.arrayBuffer), { mode: 0o600 });
+      if (!this.isActive(session)) throw new Error('Reading stopped.');
+      this.assertAudioCachePermission(session);
+    } catch (error) {
+      if (this.settings.cleanupCache) await this.removeTempFile(outputPath);
+      throw error;
+    }
+    this.playbackTimings?.count('deviceCacheHit');
+    return { outputPath, url: getAudioUrlForFile(this.app.vault.adapter, this.vaultBasePath, outputPath),
+      sentenceCues: cached.sentenceCues || [], audioId: cached.audioId };
+  }
+
+  async prepareCachedResume(session, position) {
+    const checkpoint = position.cachedAudio, part = position.partIndex, chunk = session.chunks[0];
+    if (!this.settings.persistentAudioCache || !isOnlineSpeechEngine(session.speechEngine)
+      || !Number.isFinite(position.audioTime) || position.audioTime <= 0 || !Number.isSafeInteger(part) || part < 0
+      || (session.kind === 'pdf-progressive' && !session.pdfResumeAnchorMatched)
+      || !sameCheckpointChunk(chunk, checkpoint)) return null;
+    // Probe only local storage and leave the ordinary first segment untouched on a miss.
+    try {
+      this.assertAudioCachePermission(session);
+      const plan = { chunks: session.chunks, synthesisSettings: session.synthesisSettings, kind: session.kind,
+        bufferMode: session.bufferMode, rapidQuickStart: session.rapidQuickStart, speechPartLimit: session.speechPartLimit };
+      const parts = planSpeechParts(plan, 0, false, checkpoint.opening);
+      if (!parts[part] || speechPartOffset(chunk, parts, part) !== checkpoint.offset) return null;
+      const cache = deviceCacheFor(this), token = cache.token();
+      const cached = await cache.get(await this.deviceAudioKey(plan, 0, part, parts[part]));
+      if (cached?.audioId !== checkpoint.audioId || !this.isActive(session) || Number.isInteger(session.requestedChunkIndex)
+        || token !== cache.token() || !this.settings.persistentAudioCache) return null;
+      this.assertAudioCachePermission(session);
+      const prepared = await this.materializeCachedAudio(cached, session, 0, part);
+      return token === cache.token() && this.settings.persistentAudioCache ? prepared : null;
+    } catch { return null; }
   }
 
   async synthesizeChunk(chunkText, index, session, part = 0) {
@@ -6800,6 +6921,7 @@ class CosyVoiceReaderPlugin extends Plugin {
         audio.noteReaderSessionId = session.id;
         audio.noteReaderChunkIndex = index;
         audio.noteReaderPartIndex = part;
+        audio.noteReaderAudioId = prepared.audioId;
         const partOffset = session.chunks?.[index] === undefined ? null
           : speechPartOffset(session.chunks[index], getSpeechParts(session, index), part);
         audio.noteReaderSentenceCues = partOffset === null ? [] : (prepared.sentenceCues || []).map(cue => ({
@@ -6831,6 +6953,12 @@ class CosyVoiceReaderPlugin extends Plugin {
           audio.playbackRate = audio.defaultPlaybackRate;
           audio.preservesPitch = true;
         };
+        const restartFromSegmentStart = () => {
+          session.seekTarget = null;
+          session.requestedChunkIndex = index;
+          session.requestedPartIndex = 0;
+          finish(resolve);
+        };
         audio.onloadedmetadata = () => {
           if (seekMetadataTimer) clearTimeout(seekMetadataTimer);
           applyPlaybackSpeed();
@@ -6844,6 +6972,10 @@ class CosyVoiceReaderPlugin extends Plugin {
             return;
           }
           const duration = audio.duration;
+          if (target.exactResume && (!Number.isFinite(duration) || !(target.time > 0 && target.time < duration))) {
+            restartFromSegmentStart();
+            return;
+          }
           if (!Number.isFinite(duration) || duration <= 0) {
             finish(reject, new Error('Cannot seek across segments: audio duration is unavailable.'));
             return;
@@ -6861,7 +6993,8 @@ class CosyVoiceReaderPlugin extends Plugin {
             target.time -= duration;
             Object.assign(target, next);
           } else {
-            audio.currentTime = Math.max(0, Math.min(duration, target.time));
+            try { audio.currentTime = Math.max(0, Math.min(duration, target.time)); }
+            catch (error) { if (target.exactResume) restartFromSegmentStart(); else finish(reject, error); return; }
             session.seekTarget = null;
             if (!this.pauseRequested) session.prepareAvailableChunks?.();
             this.updateStatus(this.pauseRequested ? 'CosyVoice paused' : 'CosyVoice playing', {
@@ -6965,6 +7098,7 @@ class CosyVoiceReaderPlugin extends Plugin {
 
         if (session.seekTarget) {
           seekMetadataTimer = setTimeout(() => {
+            if (this.isActive(session) && session.seekTarget?.exactResume) { restartFromSegmentStart(); return; }
             finish(reject, new Error('Timed out loading audio duration for cross-segment seeking.'));
           }, 15000);
         }
@@ -7079,8 +7213,14 @@ class CosyVoiceReaderPlugin extends Plugin {
   async locateCurrentReading() {
     if (this.locatingReading) return;
     this.locatingReading = true;
+    const session = this.activeSession;
     try {
       const result = await locateReading(this);
+      if ((result === 'located' || result === 'segment') && this.activeSession === session
+        && followState(this, session?.sourceKind).paused) {
+        resetFollowPause(this, session.sourceKind);
+        this.renderReaderViews();
+      }
       const messages = {
         unavailable: ['No locatable reading position is available.', '当前没有可定位的朗读位置。'],
         changed: ['The source has changed or the web page is no longer open. Restart reading to locate it safely.', '原文已变化或网页已关闭，请重新开始朗读后再定位。'],
@@ -7100,6 +7240,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       return false;
     }
     if (this.isActive(session) && session.seekTarget) {
+      if (session.seekTarget.exactResume) return false;
       session.seekTarget.time += delta;
       return true;
     }
@@ -8805,8 +8946,7 @@ class CosyVoiceReaderSettingTab extends PluginSettingTab {
         : 'Off by default. On segment changes, scroll an off-screen highlight into view without moving keyboard focus.')
       .addToggle(toggle => toggle.setValue(this.plugin.settings.webReadingFollow === true).onChange(async value => {
         this.plugin.settings.webReadingFollow = value;
-        this.plugin.readingFollowPaused?.delete('webReadingFollow');
-        this.plugin.followRevision = (this.plugin.followRevision || 0) + 1;
+        resetFollowPause(this.plugin, kindFor(this.plugin) === 'web' ? 'web' : 'html');
         await this.plugin.saveSettings(); this.plugin.renderReaderViews();
       }));
     new Setting(containerEl)
@@ -8815,8 +8955,7 @@ class CosyVoiceReaderSettingTab extends PluginSettingTab {
         : 'Off by default. Scroll only after a reliable match, without changing zoom. Manual browsing pauses following; use Auto-follow in playback controls to resume. Requires text highlighting.')
       .addToggle(toggle => toggle.setValue(this.plugin.settings.pdfReadingFollow === true).onChange(async value => {
         this.plugin.settings.pdfReadingFollow = value;
-        this.plugin.readingFollowPaused?.delete('pdfReadingFollow');
-        this.plugin.followRevision = (this.plugin.followRevision || 0) + 1;
+        resetFollowPause(this.plugin, 'pdf');
         this.plugin.pdfHighlights?.update();
         await this.plugin.saveSettings(); this.plugin.renderReaderViews();
       }));
@@ -8826,10 +8965,8 @@ class CosyVoiceReaderSettingTab extends PluginSettingTab {
         : 'Off by default. Scrolls only when the highlight leaves the viewport. Manual scrolling suspends following without moving keyboard focus.')
       .addToggle(toggle => toggle.setValue(this.plugin.settings.readingFollow === true).onChange(async value => {
         this.plugin.settings.readingFollow = value;
-        this.plugin.readingFollowPaused?.delete('readingFollow');
+        resetFollowPause(this.plugin, 'markdown');
         await this.plugin.saveSettings();
-        for (const view of this.plugin.documentViews || []) { view.manualScroll = false; view.lastHighlight = ''; }
-        this.plugin.noteHighlights?.resetFollowing();
         this.plugin.renderReaderViews();
       }));
     new Setting(containerEl)

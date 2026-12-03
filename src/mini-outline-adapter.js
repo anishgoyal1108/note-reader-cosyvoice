@@ -77,7 +77,9 @@ function desktopMiniAdapter(plugin) {
       }
       return !stale() && data ? { ...data, file, mtime, size } : null;
     },
-    pauseFollow: view => pauseFollowing(plugin, kindFor(plugin, view)),
+    pauseFollow: view => {
+      if (view.file?.path && view.file.path === plugin.activeSession?.filePath) pauseFollowing(plugin, kindFor(plugin, view));
+    },
     async locateEdge(view, data, end, cancelled = () => false) {
       if (cancelled()) return;
       if (!valid(view, data)) throw Error('Changed');
@@ -87,10 +89,9 @@ function desktopMiniAdapter(plugin) {
       return scrollDocumentEdge(view, data, end, workspace);
     },
     async returnReading(view) {
+      const session = plugin.activeSession;
       await workspace.revealLeaf?.(view.leaf);
-      const key = { markdown: 'readingFollow', pdf: 'pdfReadingFollow', html: 'webReadingFollow' }[kindFor(plugin, view)];
-      plugin.readingFollowPaused?.delete(key); plugin.followRevision = (plugin.followRevision || 0) + 1;
-      await plugin.locateCurrentReading();
+      if (plugin.activeSession === session && view.file?.path === session?.filePath) await plugin.locateCurrentReading();
     },
     async locate(view, data, index) {
       if (!valid(view, data)) throw Error('Changed');

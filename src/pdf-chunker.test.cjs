@@ -19,6 +19,19 @@ test('PDF page crossings preserve all content and the first page locator', () =>
   assert.equal(chunks.map(chunk => chunk.text).join(' '), 'The sentence continues on the next page. Another sentence follows. Last.');
 });
 
+test('a verified resume prefix preserves a later longer segment across a PDF page break', () => {
+  const start = 'The old segment crosses the page. It ends here.';
+  const rest = 'The next sentence.';
+  const chunker = createPdfSpeechChunker([15, 100], { length: start.length, matches: text => text === start });
+  const chunks = [...chunker.push('The old segment crosses', { pageNumber: 2 }),
+    ...chunker.push(`the page. It ends here. ${rest}`, { pageNumber: 3 }), ...chunker.finish()];
+  assert.deepEqual(chunks, [{ text: start, metadata: { pageNumber: 2 } }, { text: rest, metadata: { pageNumber: 3 } }]);
+  const changed = createPdfSpeechChunker([15, 100], { length: start.length, matches: () => false });
+  const fallback = [...changed.push(`${start} ${rest}`), ...changed.finish()];
+  assert.ok(fallback[0].text.length <= 15);
+  assert.equal(fallback.map(c => c.text).join(' '), `${start} ${rest}`);
+});
+
 test('overlong PDF sentences still respect synthesis limits without dropping text', () => {
   const text = '很长的中文句子没有中间标点'.repeat(30) + '。';
   const chunker = createPdfSpeechChunker([40, 80, 200]);

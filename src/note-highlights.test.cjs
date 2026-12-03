@@ -12,7 +12,7 @@ function fixture(options = {}) {
   const source = buildMarkdownSource(text, chunks, clean, { filePath: 'public.md' });
   const notices = [], scrolls = [];
   const plugin = { settings: { readingHighlight: 'sentence', readingFollow: false },
-    activeSession: { markdownSource: source, chunks },
+    activeSession: { id: 1, sourceKind: 'markdown', filePath: 'public.md', markdownSource: source, chunks },
     getCurrentReadingHighlight: () => ({ index: 1, sentence: null }),
     registerEditorExtension(extension) { this.extension = extension; },
     registerMarkdownPostProcessor(processor) { this.processor = processor; },
@@ -173,8 +173,13 @@ test('editor following does not scroll a visible target or override manual scrol
   f.plugin.getCurrentReadingHighlight = () => ({ index: 0 });
   f.editorView.coordsAtPos = () => ({ top: 200, bottom: 220 });
   f.controller.update(); assert.equal(f.scrolls.length, 1); assert.equal(f.scrolls[0].from, 0);
-  f.editor.manualScroll = true; f.plugin.getCurrentReadingHighlight = () => ({ index: 1 });
+  f.plugin.extension.spec.eventHandlers.wheel.call(f.editor);
+  assert.equal(f.plugin.activeSession.followPaused, true);
+  f.plugin.getCurrentReadingHighlight = () => ({ index: 1 });
   f.controller.update(); assert.equal(f.scrolls.length, 1);
+  const { followPaused, ...session } = f.plugin.activeSession;
+  f.plugin.activeSession = { ...session, id: 2 };
+  f.controller.update(); assert.equal(f.scrolls.length, 2);
   f.controller.dispose(); f.dom.window.close();
 });
 

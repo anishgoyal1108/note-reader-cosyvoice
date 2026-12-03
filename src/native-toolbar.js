@@ -120,6 +120,7 @@ class NativeReaderToolbar {
       await plugin.app.workspace.revealLeaf(view.leaf); await plugin.toggleDocumentView();
     });
     this.button(this.more, 'panel-right', ['Reader controls', '朗读控制面板'], () => plugin.activateControlView());
+    if (this.isPdf) this.button(this.more, 'scan-text', ['Preview the current PDF page for reading', '预览 PDF 本页朗读文本'], () => plugin.openPdfPagePreview(view));
     this.exportButton = this.button(this.more, 'download', ['Export audio', '导出音频'], async () => {
       await plugin.app.workspace.revealLeaf(view.leaf); await plugin.exportCurrentFileAudio({ insertAfterExport: false });
     });

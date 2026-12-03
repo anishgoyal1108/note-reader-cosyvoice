@@ -1,5 +1,7 @@
 'use strict';
 
+const { renderReadingWait } = require('./reading-wait-ui');
+
 // UI preferences only. Document text, paths and heading titles stay in memory.
 const MINI_DEFAULTS = Object.freeze({ miniOutlineMode: 'auto', miniOutlineSide: 'right', miniOutlineHover: false, miniOutlineDepth: 2, miniOutlineTransparent: false, miniOutlineDoubleClick: false, miniOutlineWidth: 0, miniOutlineTitleLines: 2, miniOutlineStartup: false, miniOutlinePlaybackDisplay: 'toolbar', miniOutlineCollapsedStyle: 'auto' });
 const PANE_BARS = '.note-reader-native-toolbar,.note-reader-mobile-dock,.view-header,.pdf-toolbar,#editingToolbarModalBar,#editingToolbarPopoverBar';
@@ -92,6 +94,7 @@ class MiniOutlinePanel {
     this.optionsToggle.setAttribute('aria-expanded', 'false');
     this.closeButton = this.button(header, 'x', this.t('关闭目录', 'Close outline'), () => this.close(true));
     this.closeButton.classList.add('cozy-mini-close');
+    this.waitHome = this.el(this.panel, 'div', 'cozy-mini-wait'); this.waitHome.hidden = true;
     this.search = this.el(this.panel, 'input', 'cozy-mini-search'); this.search.type = 'search'; this.search.hidden = true;
     this.search.placeholder = this.t('搜索章节', 'Search headings'); this.search.setAttribute('aria-label', this.search.placeholder);
     this.search.addEventListener('input', () => { if (this.data) { this.state.query = this.search.value; this.limit = 200; this.draw(); } });
@@ -308,6 +311,7 @@ class MiniOutlinePanel {
     this.manager.cancelStartup();
     if (pin) { this.state = this.manager.state(this.view.file.path); this.state.pinned = true; this.updatePin(); }
     this.opened = true; this.panel.hidden = false; this.launcher.setAttribute('aria-expanded', 'true');
+    this.updateReadingWait(this.plugin.activeSession?.readingWait?.view());
     this.updateLauncher();
     this.layout();
     if (this.loading && this.loadingFile === this.view.file && !this.collapsedLoading) return;
@@ -327,6 +331,7 @@ class MiniOutlinePanel {
     if (this.opened && cancelStartup) this.manager.collapsedEntryRequested = true;
     this.dismissMenu();
     this.opened = false; this.panel.hidden = true; this.launcher.setAttribute('aria-expanded', 'false');
+    this.updateReadingWait(null);
     this.tools.hidden = true; this.optionsToggle.setAttribute('aria-expanded', 'false');
     if (this.loading) { this.generation++; this.loading = false; this.invalid = true; }
     this.updateLauncher(); this.update();
@@ -623,6 +628,12 @@ class MiniOutlinePanel {
       if (this.sectionRequest === request) this.sectionRequest = null;
     }
   }
+  updateReadingWait(model) {
+    if (this.destroyed || !this.opened || !this.view.file?.path || this.view.file.path !== this.plugin.activeSession?.filePath) model = null;
+    if (!model && !this.waitEl) return;
+    this.waitEl = renderReadingWait(this.plugin, this.waitHome, this.waitEl, model, this.manager.setIcon);
+    this.waitHome.hidden = !this.waitEl;
+  }
   update(force = false) {
     if (!this.data || this.invalid || this.destroyed || this.file !== this.view.file) return;
     if (!this.opened) {
@@ -776,8 +787,10 @@ class MiniOutlineManager {
     for (const [view, panel] of this.panels) if (!file || view.file?.path === file.path) panel.invalidate();
     if (this.collapsedEntryRequested) this.schedule();
   }
+  updateReadingWait(model) { for (const panel of this.panels.values()) panel.updateReadingWait(model); }
   update() {
     this.playback.update();
+    this.updateReadingWait(this.plugin.activeSession?.readingWait?.view());
     if (this.startupPending) this.queueStartup();
     for (const panel of this.panels.values()) { try { panel.update(); } catch { panel.invalidate(); panel.error(); } }
   }

@@ -245,9 +245,10 @@ class PdfReadingHighlights {
   clearFollowing() { for (const item of this.followViews.values()) item.cleanup(); this.followViews.clear(); }
   follow(view, root, session, highlight, target, cache, clean) {
     let state = this.followViews.get(view);
-    if (state?.root !== root) {
+    if (state?.root !== root || state.session !== session) {
       state?.cleanup();
-      state = { root, cleanup: watchFollowing(this.plugin, root, 'pdf') };
+      const file = view.file;
+      state = { root, session, cleanup: watchFollowing(this.plugin, root, 'pdf', () => view.file === file) };
       this.followViews.set(view, state);
     }
     if (!following(this.plugin, 'pdf')) return;

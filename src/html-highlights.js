@@ -37,7 +37,8 @@ class HtmlReadingHighlights {
       this.clear(); return;
     }
     const target = htmlReadingTarget(s, h, p.settings);
-    const key=[s.id,h.index,target.key,p.settings.readingHighlight,p.settings.highlightColor,p.settings.highlightStrength,p.settings.webReadingFollow].join(':');
+    const followRevision = `${s.id}:${p.followRevision || 0}`;
+    const key=[followRevision,h.index,target.key,p.settings.readingHighlight,p.settings.highlightColor,p.settings.highlightStrength,p.settings.webReadingFollow].join(':');
     const readerRoot = s.sourceKind === 'web' && s.webContext.webView.mode === 'reader' ? s.webContext.webView.readerView : null;
     const htmlDocuments = s.sourceKind === 'html' ? [...new Set(p.getHtmlReaderLeaves()
       .filter(({view}) => view.file?.path === s.filePath && view.file?.stat?.mtime === s.fileMtime)
@@ -49,7 +50,7 @@ class HtmlReadingHighlights {
     this.clear();this.key=key;
     const speechSettings = s.synthesisSettings || p.settings;
     const options={text:target.text,color:p.settings.highlightColor,strength:p.settings.highlightStrength,follow:following(p, s.sourceKind),restoreOnChange:true,academic:academicOptions(speechSettings)};
-    options.followRevision = p.followRevision || 0;
+    options.followRevision = followRevision;
     options.reportFollowState = true;
     options.onFollowPaused = () => { if (p.activeSession === s) pauseFollowing(p, s.sourceKind); };
     if (s.sourceKind === 'html' && typeof p.prepareHtmlSpeechText === 'function') {

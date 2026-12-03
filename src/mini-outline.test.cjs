@@ -38,6 +38,35 @@ function sectionMenu(f, index) {
   return f.menus.at(-1);
 }
 
+test('long wait appears only in the open outline for the source; changing the timer preserves controls', async t => {
+  const f = fixture(undefined, { settingsLanguage: 'chinese' }); t.after(f.cleanup);
+  const p = f.panel, calls = [], ticket = {};
+  let model = null;
+  f.plugin.activeSession = { filePath: f.view.file.path, readingWait: { view: () => model } };
+  f.plugin.confirmReadingRetry = value => calls.push(value);
+  await p.open();
+  assert.equal(p.waitHome.hidden, true);
+  model = { stage: 'response', seconds: 9, retryState: 'waiting', retryIn: 6, ticket: null };
+  f.manager.updateReadingWait(model);
+  const button = p.waitEl.querySelector('button'), row = p.rows.get(0).row;
+  assert.equal(button.disabled, true);
+  button.click(); assert.deepEqual(calls, []);
+  model = { ...model, seconds: 15, retryState: 'stalled', idleSeconds: 15, ticket };
+  f.manager.updateReadingWait(model);
+  assert.equal(p.waitEl.querySelector('button'), button);
+  assert.equal(p.rows.get(0).row, row);
+  assert.match(p.waitEl.querySelector('[role="timer"]').textContent, /15 秒/);
+  assert.equal(button.disabled, false);
+  button.click(); assert.deepEqual(calls, [ticket]);
+  f.plugin.activeSession.filePath = 'other-public.md'; f.manager.update();
+  assert.equal(p.waitHome.hidden, true);
+  assert.equal(p.waitEl, null);
+  f.plugin.activeSession.filePath = f.view.file.path; f.manager.update();
+  assert.equal(p.waitHome.hidden, false);
+  p.close(); f.manager.updateReadingWait(model);
+  assert.equal(p.waitHome.hidden, true);
+});
+
 test('mini outline pause works without loading headings or opening the main toolbar and stays synchronized', async t => {
   const f=fixture();t.after(f.cleanup);let paused=false,calls=0;
   f.adapter.playback=()=>({active:true,session:1,canToggle:true,paused,title:'Public sample'});

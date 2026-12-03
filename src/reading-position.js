@@ -1,6 +1,45 @@
 'use strict';
 
 const core = require('@laginae/note-reader-core/reading-position');
+const { validAudioId } = require('./device-audio-cache');
+const { normalizeChunkText, splitTextForSpeechChunks } = require('./semantic-chunker');
+const MAX_CHECKPOINT_CHARS = 8192;
+
+function normalizeCachedAudio(value) {
+  if (!validAudioId(value?.audioId) || typeof value.digest !== 'string' || !/^[a-f0-9]{64}$/.test(value.digest)
+    || !Number.isSafeInteger(value.length) || value.length < 1 || value.length > MAX_CHECKPOINT_CHARS
+    || !Number.isSafeInteger(value.offset) || value.offset < 0 || value.offset >= value.length) return null;
+  return { audioId: value.audioId, digest: value.digest, length: value.length, offset: value.offset, opening: value.opening === true };
+}
+
+function chunkDigest(text) { return require('crypto').createHash('sha256').update(text, 'utf16le').digest('hex'); }
+
+function cachedAudioCheckpoint(text, audioId, offset, opening) {
+  if (!validAudioId(audioId) || !text || text.length > MAX_CHECKPOINT_CHARS || offset === null) return null;
+  return normalizeCachedAudio({ audioId, length: text.length, digest: chunkDigest(text), offset, opening });
+}
+
+function sameCheckpointChunk(text, checkpoint) {
+  return Boolean(checkpoint && typeof text === 'string' && text.length === checkpoint.length && chunkDigest(text) === checkpoint.digest);
+}
+
+function splitResumedChunks(text, limits, checkpoint) {
+  if (checkpoint) {
+    const prepared = normalizeChunkText(text), first = prepared.slice(0, checkpoint.length);
+    if (sameCheckpointChunk(first, checkpoint)) {
+      return [first, ...splitTextForSpeechChunks(prepared.slice(first.length), limits.length > 1 ? limits.slice(1) : limits)];
+    }
+  }
+  return splitTextForSpeechChunks(text, limits);
+}
+
+function withAudioPosition(normalized, value) {
+  normalized.audioTime = Math.max(0, Math.min(86400, Number(value?.audioTime) || 0));
+  normalized.partIndex = Math.max(0, Math.floor(Number(value?.partIndex) || 0));
+  const cachedAudio = normalized.audioTime > 0 ? normalizeCachedAudio(value?.cachedAudio) : null;
+  if (cachedAudio) normalized.cachedAudio = cachedAudio;
+  return normalized;
+}
 
 // The pinned core validates text-document anchors as Markdown; preserve HTML's local kind.
 function normalizeReadingPosition(value, filePath = '') {
@@ -8,11 +47,7 @@ function normalizeReadingPosition(value, filePath = '') {
     value && value.kind === 'html' ? { ...value, kind: 'markdown' } : value, filePath
   );
   if (normalized && value.kind === 'html') normalized.kind = 'html';
-  if (normalized) {
-    normalized.audioTime = Math.max(0, Math.min(86400, Number(value.audioTime) || 0));
-    normalized.partIndex = Math.max(0, Math.floor(Number(value.partIndex) || 0));
-  }
-  return normalized;
+  return normalized ? withAudioPosition(normalized, value) : null;
 }
 
 function normalizeReadingPositions(value, maxEntries) {
@@ -27,8 +62,7 @@ function normalizeReadingPositions(value, maxEntries) {
   for (const [key, entry] of Object.entries(normalized)) {
     if (htmlPaths.has(key)) entry.kind = 'html';
     const original = Object.entries(source).find(([path]) => path.trim().slice(0, 1024) === key)?.[1];
-    entry.audioTime = Math.max(0, Math.min(86400, Number(original?.audioTime) || 0));
-    entry.partIndex = Math.max(0, Math.floor(Number(original?.partIndex) || 0));
+    withAudioPosition(entry, original);
   }
   return normalized;
 }
@@ -104,4 +138,19 @@ function sliceOriginalTextFromReadingPosition(value, position) {
   return { matched: true, text: remainder, offset: originalOffset };
 }
 
-module.exports = { ...core, normalizeReadingPosition, normalizeReadingPositions, upsertReadingPosition, removeReadingPosition, historyMode, settingsForStorage, sliceTextFromReadingPosition, sliceOriginalTextFromReadingPosition };
+function slicePdfReadingPosition(text, position) {
+  const exact = sliceOriginalTextFromReadingPosition(text, position);
+  if (exact.matched) return exact;
+  const normalized = core.normalizeAnchorText(text), anchor = core.createReadingAnchor(position?.anchor);
+  if (!anchor || normalized.includes(anchor)) return exact;
+  // A saved anchor may span two pages. Accept a unique prefix only at the actual page end.
+  for (let length = Math.min(anchor.length - 1, normalized.length); length >= 12; length--) {
+    const prefix = anchor.slice(0, length);
+    if (normalized.endsWith(prefix)) return sliceOriginalTextFromReadingPosition(text, { anchor: prefix });
+  }
+  return exact;
+}
+
+module.exports = { ...core, normalizeReadingPosition, normalizeReadingPositions, upsertReadingPosition, removeReadingPosition,
+  historyMode, settingsForStorage, sliceTextFromReadingPosition, sliceOriginalTextFromReadingPosition, slicePdfReadingPosition,
+  cachedAudioCheckpoint, sameCheckpointChunk, splitResumedChunks };

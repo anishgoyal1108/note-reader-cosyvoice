@@ -15,6 +15,9 @@ function installNoteHighlights(plugin) {
   let cachedSource, cachedSession, cachedKey, cachedData;
   const warnedSessions = new WeakSet();
   const followedPreviews = new WeakMap();
+  function pauseForFile(path) {
+    if (path && plugin.activeSession?.filePath === path) pauseFollowing(plugin, 'markdown');
+  }
   function changed(data, path, text) {
     const session = plugin.activeSession;
     if (!data || !session || path !== data.source.filePath || typeof text !== 'string' || text === data.source.text
@@ -50,21 +53,20 @@ function installNoteHighlights(plugin) {
       if (following(plugin, 'markdown')) {
         const groups = new Map();
         for (const preview of previews) {
-          if (preview.manualScroll) continue;
           const scroller = preview.containerEl.closest('.markdown-preview-view');
           if (!scroller) continue;
           if (!groups.has(scroller)) groups.set(scroller, []);
           groups.get(scroller).push(...preview.marked);
         }
         for (const [scroller, nodes] of groups) {
-          const old = followedPreviews.get(scroller);
-          if (!old || old.length !== nodes.length || old.some((node, i) => node !== nodes[i])) {
-            followElements(scroller, nodes); followedPreviews.set(scroller, nodes);
+          const old = followedPreviews.get(scroller), session = plugin.activeSession;
+          if (!old || old.session !== session || old.nodes.length !== nodes.length || old.nodes.some((node, i) => node !== nodes[i])) {
+            followElements(scroller, nodes); followedPreviews.set(scroller, { session, nodes });
           }
         }
       }
     },
-    resetFollowing() { for (const target of [...editors, ...previews]) { target.manualScroll = false; target.key = ''; const scroller = target.containerEl?.closest('.markdown-preview-view'); if (scroller) followedPreviews.delete(scroller); } },
+    resetFollowing() { for (const target of [...editors, ...previews]) { target.key = ''; const scroller = target.containerEl?.closest('.markdown-preview-view'); if (scroller) followedPreviews.delete(scroller); } },
     dispose() {
       disposed = true;
       for (const editor of editors) editor.view.dispatch({ effects: [refresh.of(null)] });
@@ -99,11 +101,11 @@ function installNoteHighlights(plugin) {
       }
       const ranges = info?.file?.path === data?.source.filePath && this.text === data?.source.text ? data.ranges : [];
       changed(data, info?.file?.path, this.text);
-      const key = JSON.stringify(ranges);
+      const key = JSON.stringify([ranges.length ? plugin.activeSession.id : null, ranges]);
       if (this.key === key) return;
       this.key = key;
       const effects = [refresh.of(ranges)];
-      if (ranges.length && following(plugin, 'markdown') && !this.manualScroll) {
+      if (ranges.length && following(plugin, 'markdown')) {
         const from = Math.min(...ranges.map(range => range.from)), to = Math.max(...ranges.map(range => range.to));
         const first = this.view.coordsAtPos?.(from), last = this.view.coordsAtPos?.(Math.max(from, to - 1));
         const visible = visibleReadingArea(this.view.scrollDOM);
@@ -146,9 +148,10 @@ function installNoteHighlights(plugin) {
   }, {
     decorations: value => value.decorations,
     eventHandlers: {
-      wheel() { this.manualScroll = true; pauseFollowing(plugin, 'markdown'); }, touchmove() { this.manualScroll = true; pauseFollowing(plugin, 'markdown'); },
-      pointerdown(event) { if (manualScrollIntent(event)) { this.manualScroll = true; pauseFollowing(plugin, 'markdown'); } },
-      keydown(event) { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) { this.manualScroll = true; pauseFollowing(plugin, 'markdown'); } },
+      wheel() { pauseForFile(this.view.state.field(editorInfoField, false)?.file?.path); },
+      touchmove() { pauseForFile(this.view.state.field(editorInfoField, false)?.file?.path); },
+      pointerdown(event) { if (manualScrollIntent(event)) pauseForFile(this.view.state.field(editorInfoField, false)?.file?.path); },
+      keydown(event) { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) pauseForFile(this.view.state.field(editorInfoField, false)?.file?.path); },
     },
   });
   plugin.registerEditorExtension(extension);
@@ -160,7 +163,7 @@ function installNoteHighlights(plugin) {
         this.marked = new Set();
         previews.add(this);
         const scroller = element.closest('.markdown-preview-view');
-        for (const event of ['wheel', 'touchmove', 'pointerdown']) if (scroller) this.registerDomEvent(scroller, event, e => { if (manualScrollIntent(e)) { this.manualScroll = true; pauseFollowing(plugin, 'markdown'); } }, { passive: true });
+        for (const event of ['wheel', 'touchmove', 'pointerdown']) if (scroller) this.registerDomEvent(scroller, event, e => { if (manualScrollIntent(e)) pauseForFile(context.sourcePath); }, { passive: true });
         this.refresh();
       }
       clear() {

@@ -220,15 +220,33 @@ function pdfMathChanges(layout, items, settings = {}, names = {}, encodingContex
   }
   // Group adjacent display rows within one column before deciding complexity;
   // fractions, limits and equation numbers must not leak as isolated audio.
+  // A right-hand number can occupy its own baseline halfway between two
+  // aligned equations. It belongs to their block, not to the adjacent column.
+  for (let i = 1; i + 1 < rows.length; i++) {
+    const [above, label, below] = [rows[i - 1], rows[i], rows[i + 1]];
+    if (!label.display || !/^\(\d{1,3}\)$/.test(label.analysisText.replace(/\s/g, ''))
+      || ![above, below].every(r => r.display && r.equation && r.supported)) continue;
+    const a = above.line, b = below.line, n = label.line;
+    if (!(a.y >= n.y && n.y >= b.y && a.y - b.y <= height * 2.6)
+      || Math.max(a.xMin, b.xMin) >= Math.min(a.xMax, b.xMax)
+      || n.xMin < Math.max(a.xMax, b.xMax)
+      || (layout.twoColumn && (a.xMin < layout.pageWidth / 2) !== (n.xMin < layout.pageWidth / 2))) continue;
+    above.sideLabel = label;
+    label.attachedNumber = true;
+  }
   let block = [];
   const finishBlock = () => {
     if (filtering && block.some(row => row.supported) && block.some(row => row.equation)
       && (skipAll || block.length > 1 || complex(block.map(row => row.analysisText).join(' ')))) {
-      block.forEach((row, i) => { row.skipDisplay = true; row.continuation = i > 0; });
+      block.forEach((row, i) => {
+        row.skipDisplay = true; row.continuation = i > 0;
+        if (row.sideLabel) { row.sideLabel.skipDisplay = true; row.sideLabel.continuation = true; }
+      });
     }
     block = [];
   };
   for (const row of rows) {
+    if (row.attachedNumber) continue;
     const previous = block.at(-1)?.line;
     if (!row.display || (previous && (previous.y - row.line.y < 0 || previous.y - row.line.y > height * 2.6
       || (Math.max(...block.map(item => item.line.xMax)) < row.line.xMin

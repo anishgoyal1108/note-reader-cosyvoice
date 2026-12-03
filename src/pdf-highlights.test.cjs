@@ -85,7 +85,7 @@ test('PDF follow is opt-in, scrolls once per audio part, pauses on user input an
   f.highlighter.update(); assert.equal(calls, 1);
   f.view.contentEl.dispatchEvent(new f.dom.window.Event('wheel'));
   f.plugin.followRevision = 1; f.highlighter.update(); assert.equal(calls, 1);
-  f.plugin.pdfHighlights = f.highlighter; f.plugin.saveSettings = async () => {};
+  f.plugin.renderReaderViews = () => f.highlighter.update(); f.plugin.saveSettings = async () => {};
   await require('./reading-follow').toggleFollowing(f.plugin, 'pdf'); assert.equal(calls, 2);
   f.highlighter.destroy(); f.dom.window.close();
 });

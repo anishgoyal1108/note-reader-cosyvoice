@@ -126,9 +126,11 @@ test('edge navigation uses the active source and rejects cancelled or changed ta
 
 test('explicit document navigation pauses only document auto-follow, not speech playback', () => {
   const f=fixture();f.plugin.settings.readingFollow=true;
-  const session=f.plugin.activeSession={kind:'reading',paused:false};
+  const session=f.plugin.activeSession={kind:'reading', sourceKind:'markdown', filePath:f.file.path, paused:false};
+  f.adapter.pauseFollow({ ...f.view, file: { ...f.file, path: 'other-public.md' } });
+  assert.equal(session.followPaused, undefined);
   f.adapter.pauseFollow(f.view);
-  assert.equal(f.plugin.readingFollowPaused.has('readingFollow'),true);
+  assert.equal(session.followPaused,true);
   assert.equal(f.plugin.activeSession,session);assert.equal(session.paused,false);
 });
 

@@ -4,17 +4,15 @@
 
 **Listen to what you read, without leaving Obsidian.**
 
-Read aloud **notes, PDFs, HTML files, web pages and saved Copilot chats** with local or online voices. Everyday reading is ready on first install. Follow the original text, jump by heading or export audio; choose **Reading content → Academic detail** when you need explicit formula structure and column labels.
+Read aloud **notes, PDFs, HTML files, web pages and saved Copilot chats** with local or online voices. Everyday reading is the default: follow the text, jump by heading or export audio. Choose **Reading content → Academic detail** when you want to hear formula structure and column labels.
 
 **Language:** English | [简体中文](README.zh-CN.md) | [Deutsch](README.de.md) | [Français](README.fr.md) | [Русский](README.ru.md) | [한국어](README.ko.md) | [日本語](README.ja.md) | [Español](README.es.md) | [Italiano](README.it.md) | [Português](README.pt.md)
 
 ### Reading toolbar and selected text
 
-[![Select a passage, read it aloud, pause and resume, then navigate by heading](docs/images/cozy-quick-tour.gif)](docs/media/cozy-quick-tour.mp4)
+[![Open the toolbar, select a passage, choose Selection only beside Play, then listen, pause and resume](docs/images/toolbar-quick-start.gif)](docs/media/toolbar-quick-start.mp4)
 
-[Watch the 53-second demo with sound (MP4)](docs/media/cozy-quick-tour.mp4) · [Demo transcript and recording details](docs/media/README.md)
-
-The GIF is silent. The video uses public sample text and previously generated audio to demonstrate the controls, not actual online synthesis speed. [Voice and recording details](docs/media/README.md).
+[Watch the 18-second walkthrough (silent MP4)](docs/media/toolbar-quick-start.mp4) · [Earlier tour with audio](docs/media/cozy-quick-tour.mp4) · [Recording notes](docs/media/README.md)
 
 ### Read from the mini outline
 
@@ -33,14 +31,14 @@ More ways to start: [Editing Toolbar demo](#editing-toolbar-demo) · [Right-clic
 ## Quick start
 
 1. **Install and enable** [Cozy Read Aloud](https://community.obsidian.md/plugins/note-reader-cosyvoice) from Obsidian's community plugins on desktop.
-2. **Choose a voice.** In the plugin's **Quick start**, choose **Use system speech** to try a compatible installed Windows/macOS voice without an API key. Prefer an online voice? Configure its credentials and approve text processing first.
-3. **Open a note and listen.** Click the audio icon in the pane header, then Play for the whole note. For a passage, select text, choose **Selection only** beside Play, then press Play. An invalid selection prompts you to reselect; it never switches to the entire file. Pause, resume and change speed in the same toolbar.
+2. **Try a voice.** On Windows and macOS, a new install selects system speech. With a compatible voice installed, no API key is needed. On Linux, choose and configure an engine first. Play the sample in **Settings → Quick start** to check your setup. Online voices require your permission to send text.
+3. **Listen.** Open a note or text PDF and click the audio icon in its pane header. Press **Play** for the whole document. For a passage, select the text, choose **Selection only** beside Play, then press **Play**. If the selection is lost, the plugin asks you to select it again.
 
-Older recordings open More to choose a scope; the idle toolbar now shows the scope beside Play. Click the pane-header audio icon again to hide the bar without stopping playback.
+Pause, resume or change speed in the same toolbar. Click the pane-header audio icon again to hide it without stopping playback.
 
 Prefer a smaller player? Open the document-edge outline entry or run **Toggle mini outline**, then right-click a heading to start reading. Its header provides Pause/Resume during a reading session; the main playback bar can stay closed.
 
-No extra toolbar plugin is needed. New installations use the Obsidian interface language when supported. On Windows and macOS, system speech is selected and voices are checked after the workspace is ready. On Linux, choose and configure an engine first; the plugin does not select an online service automatically. Existing language, engine and permission choices are preserved. Test the fixed sample before reading a document. [Other engines and setup options](#choose-a-voice-service) · [Manual installation](INSTALL.md)
+No extra toolbar plugin is needed. New installations follow Obsidian’s interface language when supported; upgrades keep your language, engine and permissions. [Voice services and setup](#choose-a-voice-service) · [Manual installation](INSTALL.md)
 
 ## Make it fit your reading
 
@@ -281,7 +279,7 @@ The optional **Focus reading** view remains useful for extracted text and system
 
 **PDF highlighting:** a faint, connected line background follows the current audio part while the logical segment number stays unchanged. Reliable sentence timing can narrow the range further; this is not word-by-word synchronization. The full segment is uniquely anchored in locally parsed PDF text before mapping its active range to visible text layers. For cross-page segments, verified marks can appear on an already loaded page while the next page is still loading, and Locate follows the active part's page. Layout caching reduces repeated geometry work; text cleaning uses the reading session's settings. Uncertain layouts, transformed formulas and unavailable text layers receive no guessed marks. Scanned pages require OCR. Highlighting does not upload the PDF or make extra speech requests. PDF auto-follow is a separate option, off by default.
 
-**Auto-follow controls:** use the up/down arrow button beside Locate in the document toolbar or sidebar. Both reflect the same document-type preference. Locate jumps once; Auto-follow keeps new audio parts visible. Manual scrolling pauses following; a paused label indicates that clicking will resume. Ordinary clicks do not pause following. PDF requires highlighting and reliable matching, scrolls only when needed, and does not change zoom. A trusted page can be brought into view before its text layer finishes loading; uncertain matches do not move the viewport. Controls also reuse the existing Markdown and HTML/web follow settings. Settings > Playback and interface includes **Follow PDF reading**.
+**Auto-follow controls:** use the up/down arrow button beside Locate in the document toolbar or sidebar. Both reflect the same document-type preference. Manual scrolling suspends follow only for the current reading session. Click Auto-follow again, or use Locate to return to the matched text and resume following if it was suspended. Locate does not enable a disabled preference. A new reading session uses the saved preference. Ordinary clicks do not pause following. PDF requires highlighting and reliable matching, scrolls only when needed, and does not change zoom. A trusted page can be brought into view before its text layer finishes loading; uncertain matches do not move the viewport. Settings > Playback and interface includes **Follow PDF reading**.
 
 **Locate current reading:** use the locate icon beside the toolbar speed control or in the sidebar progress heading to return to the current source passage without restarting playback. Markdown, PDF, HTML Reader and already-open Web viewer pages are supported. When only a PDF page or full segment can be located, a notice explains the fallback; changed or uncertain sources are not guessed.
 
@@ -419,7 +417,7 @@ HTML body extraction uses a bundled inert HTML parser. It decodes entities and r
 
 `Remember reading position` offers **Off**, **This session only** (default), and **Keep across restarts**. Session-only records stay in memory and are discarded when the plugin reloads or Obsidian exits. Existing users who enabled persistent history retain that choice. Only persistent mode writes local file paths, timestamps, PDF pages or chunk indexes, part indexes, playback times, and text anchors capped at 180 characters to `data.json`; this is sensitive metadata, not an audio cache or a complete document. Switching away from persistent mode removes its disk copy while retaining in-memory records until exit or explicit clearing. Use `Clear saved reading positions` to clear the records without deleting exports or credentials.
 
-Switching tabs saves the current position without stopping playback. Starting another document saves and stops the previous session, with temporary audio removed under the cleanup setting. Reopening a file does not autoplay: use **Resume file** to continue, or **Read file** to start over. Explicit selection commands take precedence over history. The same active audio can resume exactly; after audio has been cleaned or the plugin restarted, regeneration begins at the saved segment start rather than seeking to an unreliable old audio timestamp.
+Switching tabs saves the current position without stopping playback. Starting another document saves and stops the previous session, with temporary audio removed under the cleanup setting. Reopening a file does not autoplay: use **Resume file** to continue, or **Read file** to start over. Explicit selection commands take precedence over history. The same active audio resumes exactly. After stopping, an exact resume is also possible with **Reuse audio on this device** enabled, a reliable text match, and the original audio part still in the cache. Otherwise playback restarts from the saved segment's beginning. Resume after restarting Obsidian requires persistent reading history; it stores a bounded audio identifier and text digest alongside the existing anchor, not a copy of the segment or any credentials.
 
 Edge, Azure, and OpenRouter are opt-in online modes. Edge passes each chunk to the configured `edge-tts` executable. Azure sends each chunk by HTTPS to the selected Azure Speech cloud and region. OpenRouter sends each chunk to OpenRouter and an eligible upstream TTS provider. The plugin will not start an online mode until its separate online-processing consent setting is enabled. OpenRouter consent permits that transmission only; it does not permit non-ZDR routing. By default, the plugin may prepare one upcoming audio part during current synthesis or playback. Stopping or jumping can leave already-sent requests unused and still billable. Set prefetch to `0` for strict on-demand synthesis. Provider billing units vary, so this bounds avoidable work rather than guaranteeing a fixed cost reduction.
 
@@ -619,7 +617,7 @@ Balanced normally synthesizes each segment in one request, not one request per s
 
 In Balanced mode, a quiet inline suggestion can appear after a five-second natural gap, or two three-second gaps in one reading session. It excludes startup, navigation, pauses, PDF extraction time and speech request failures. It appears at most once per app instance, never changes modes automatically, and offers **Buffer settings**, **Don't show again**, and a close button. Re-enable it under **Playback and interface > Advanced options**. The suggestion makes no network requests and stores no note text.
 
-For MiMo, OpenRouter and Azure, after 8 seconds the player shows the elapsed wait and **Retry current part**. If the button is disabled, the wait row explains why. It becomes available after at least 15 seconds of foreground waiting with no request progress for 15 seconds, or when the same request has spent 60 seconds in the foreground, even if data is still arriving. Time paused, prefetching, or waiting on an earlier attempt does not count toward the minute. A confirmed manual retry discards any data received and resends only this audio part, once. It may not be faster, and a paid provider may charge for both requests. Pause and rate limits still prevent a manual retry.
+For MiMo, OpenRouter and Azure, after 8 seconds the player shows the elapsed wait and **Retry current part**. The open mini outline for the document being read offers the same controls, without opening the main toolbar. If the button is disabled, the wait row explains why. It becomes available after at least 15 seconds of foreground waiting with no request progress for 15 seconds, or when the same request has spent 60 seconds in the foreground, even if data is still arriving. Time paused, prefetching, or waiting on an earlier attempt does not count toward the minute. A confirmed manual retry discards any data received and resends only this audio part, once. It may not be faster, and a paid provider may charge for both requests. Pause and rate limits still prevent a manual retry.
 
 Prepared audio and in-flight requests are reused within the reading session. The scheduler retains up to 256 ready part references; temporary files keep the existing cleanup policy. Changing synthesis settings continues to follow the existing session snapshot behavior. Exports are unchanged.
 
@@ -660,6 +658,8 @@ Export processes exactly the displayed chunks in sequence and does not perform p
 
 When the `Voice Reader` control panel is focused, Space pauses or resumes reading, and Left Arrow or Right Arrow seek backward or forward in 5-second steps while audio is available.
 
+**Replay current sentence** appears in the command palette only when the playing or paused audio has a reliable timestamp for the sentence. It seeks within the existing audio without making another synthesis request.
+
 The triangle buttons beside the progress bar jump to the previous text chunk or the next text chunk. Already synthesized chunks are reused when possible; otherwise the target chunk is synthesized before playback.
 
 Both overall progress bars seek on release: within the current segment they seek to the chosen time, across segments they jump to the target segment start. The separate current-segment slider seeks within the current segment's available audio. A target that is not yet synthesized may require a wait. Playback speed controls adjust audio playback without resynthesis.
@@ -667,6 +667,8 @@ Both overall progress bars seek on release: within the current segment they seek
 ## PDF Reading
 
 Open a PDF stored in the vault, then click `Read file` in the control panel or run a PDF-capable command. Text extraction happens locally page by page. Once enough text for the first configured chunk is available, synthesis and playback can begin while later pages continue parsing. The Stop button cancels parsing, playback, and outstanding synthesis requests.
+
+**Preview the current PDF page for reading** is available under the PDF toolbar's **More controls** and in the command palette. It shows the current page after applying the reading filters and formula rules, with deferred footnotes shown separately if enabled. Whole-document segmentation can span pages. The preview runs locally and does not start playback, call a speech API, or change the PDF.
 
 To start at a specific position, select text in the PDF text layer and click `Read from selection`, or run `Read current PDF from selection aloud`. The plugin starts extraction on that page and combines the selection's relative page coordinates with text matching, so repeated wording in an abstract and a later column can be distinguished. `Read selection` reads only the selected PDF text. If coordinates are unavailable, text matching remains as a compatibility fallback; if neither locator can be matched, the plugin displays a notice and starts at the beginning of the selected page.
 

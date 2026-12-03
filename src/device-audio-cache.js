@@ -4,6 +4,7 @@ const TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_BYTES = 64 * 1024 * 1024;
 const MAX_ITEM_BYTES = 8 * 1024 * 1024;
 const MAX_ENTRIES = 128;
+const validAudioId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 function canonical(value) {
   if (Array.isArray(value)) return value.map(canonical);
   if (!value || typeof value !== 'object') return value;
@@ -116,6 +117,7 @@ class DeviceAudioCache {
       || value.arrayBuffer.byteLength > MAX_ITEM_BYTES) return;
     // Persist only audio and numeric alignment, even if a provider adds other fields.
     const safe = { arrayBuffer: value.arrayBuffer, mimeType: ['audio/mpeg','audio/wav','audio/ogg'].includes(value.mimeType) ? value.mimeType : 'audio/mpeg',
+      ...(validAudioId(value.audioId) ? { audioId: value.audioId } : {}),
       sentenceCues: (Array.isArray(value.sentenceCues) ? value.sentenceCues : []).slice(0,4096)
         .filter(cue => ['start','end','time','until'].every(field => Number.isFinite(cue?.[field])))
         .map(({start,end,time,until}) => ({start,end,time,until})) };
@@ -161,5 +163,5 @@ function startDeviceCacheMaintenance(plugin) {
   timer.unref?.();
   plugin.register(() => { clearInterval(timer); void plugin.deviceAudioCache?.close(); });
 }
-module.exports = { TTL_MS, MAX_BYTES, MAX_ITEM_BYTES, MAX_ENTRIES, canonical, audioCacheKey, evictionKeys,
+module.exports = { TTL_MS, MAX_BYTES, MAX_ITEM_BYTES, MAX_ENTRIES, canonical, audioCacheKey, validAudioId, evictionKeys,
   IndexedAudioStore, DeviceAudioCache, deviceCacheFor, addDeviceCacheSettings, startDeviceCacheMaintenance };

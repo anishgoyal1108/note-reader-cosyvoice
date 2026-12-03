@@ -29,12 +29,13 @@ function getSpeechParts(session, index) {
 
 // Freeze the plan before the first request. Timing/highlight queries may have
 // populated an estimate, but must never cause an in-flight request to be split.
-function planSpeechParts(session, index, foreground = false) {
+function planSpeechParts(session, index, foreground = false,
+  opening = (index === 0 || foreground) && session.smartQuickStart !== false && session.kind !== 'audio-export') {
   session.plannedAudioParts ||= new Set();
   if (!session.plannedAudioParts.has(index)) {
     session.audioParts ||= {};
-    const text = session.chunks[index];
-    session.audioParts[index] = makeParts(session, index, (index === 0 || foreground) && session.smartQuickStart !== false && session.kind !== 'audio-export');
+    session.audioParts[index] = makeParts(session, index, opening);
+    if (opening) (session.openingChunks ||= new Set()).add(index);
     session.plannedAudioParts.add(index);
   }
   return getSpeechParts(session, index);

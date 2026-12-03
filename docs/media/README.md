@@ -1,5 +1,11 @@
 # Demo Recordings
 
+## Toolbar quick start (1.8.5)
+
+[Looping GIF](../images/toolbar-quick-start.gif) · [Silent MP4](toolbar-quick-start.mp4). Recorded in Obsidian's light theme with an original public note in an isolated Windows vault and the local system voice. It shows the pane-header audio icon, an actual text selection, the idle toolbar's scope picker, playback highlighting, pause and resume. The selected passage alone was sent to the local speech engine.
+
+This 18-second guide uses captured interface states with a pointer and bilingual captions. The Chromium picker was styled for capture so the open options are visible; the options and actions are the plugin's own. Frame timing is edited for readability, not a measurement of synthesis speed. The older tour with prerecorded sound remains below.
+
 ## Mini Outline Playback Demo
 
 [Watch the one-minute silent video](mini-outline-demo.mp4) · [Looping GIF](../images/mini-outline-demo.gif) · [Still preview](mini-outline-demo-poster.png) · [Public sample note](mini-outline-public-sample.md)

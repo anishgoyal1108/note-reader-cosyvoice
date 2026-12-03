@@ -18,7 +18,7 @@ function sentenceCut(text, limit) {
   return Math.max(1, fallback);
 }
 
-function createPdfSpeechChunker(maxLengths) {
+function createPdfSpeechChunker(maxLengths, firstChunk = null) {
   const limits = parseChunkLimits(maxLengths);
   let buffer = '', count = 0;
   const spans = [];
@@ -26,8 +26,14 @@ function createPdfSpeechChunker(maxLengths) {
     const result = [];
     while (buffer) {
       const limit = limits[Math.min(count, limits.length - 1)];
-      if (!flush && buffer.length <= limit) break;
-      const cut = buffer.length <= limit ? buffer.length : sentenceCut(buffer, limit);
+      let cut = 0;
+      if (firstChunk) {
+        if (!flush && buffer.length < firstChunk.length) break;
+        if (firstChunk.matches(buffer.slice(0, firstChunk.length))) cut = firstChunk.length;
+        firstChunk = null;
+      }
+      if (!cut && !flush && buffer.length <= limit) break;
+      if (!cut) cut = buffer.length <= limit ? buffer.length : sentenceCut(buffer, limit);
       const text = buffer.slice(0, cut).trim();
       if (text) { result.push({ text, metadata: spans.find(span => span.metadata)?.metadata || null }); count++; }
       const consumed = cut + /^\s*/.exec(buffer.slice(cut))[0].length;
