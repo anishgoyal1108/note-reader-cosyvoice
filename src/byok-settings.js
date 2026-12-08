@@ -157,7 +157,12 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
       if (/^\d+$/.test(value) && Number(value) >= 50 && Number(value) <= (profile.provider === 'openai-realtime' ? 800 : 2000)) return update({ chunkLimit: Number(value) });
     }));
 
-  let consentToggle;
+  let consentToggle, syncingConsent = false;
+  // Obsidian's toggle also reports setValue calls to onChange.
+  const showConsent = value => {
+    syncingConsent = true;
+    try { consentToggle?.setValue(value); } finally { syncingConsent = false; }
+  };
   const consentSetting = new Setting(consentHost).setName(t('Allow this configuration to process text', '允许此配置处理朗读文本'));
   const riskText = t(
     'Reading text and credentials go to the endpoint you configure, which may forward text to upstream providers. Requests, including previews, may cost money. No-training and zero data retention (ZDR) are NOT verified or enforced by this plugin for BYOK. Review the destination, service, intermediary and account policies yourself. This permission authorizes synthesis, not model training. Revoking permission cannot recall data already sent.',
@@ -173,8 +178,9 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
   consentSetting.addToggle(toggle => {
     consentToggle = toggle;
     toggle.setValue(hasByokConsent(profile)).onChange(value => {
+      if (syncingConsent) return;
       if (!value) return update({ consent: '' });
-      toggle.setValue(false);
+      showConsent(false);
       const current = find();
       const error = getByokConfigurationError(current, false) || credentialError(current);
       if (error) { new Notice(error, 10000); return; }
@@ -192,7 +198,7 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
     apiNotice.settingEl.hidden = !notice;
     apiNotice.setDesc(notice);
     const allowed = hasByokConsent(current);
-    consentToggle?.setValue(allowed);
+    showConsent(allowed);
     const state = allowed ? t('Authorized for this configuration.', '已授权此配置。')
       : t('Not authorized. Complete the API configuration before enabling.', '尚未授权。请先完善接口配置，再开启授权。');
     consentSetting.setDesc(`${state}\n${current?.endpoint || ''}\n${t('Online processing may incur charges; no-training and ZDR are not guaranteed.', '在线处理可能产生费用；不保证不用于训练或 ZDR。')}`);

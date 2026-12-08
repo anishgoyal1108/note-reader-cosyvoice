@@ -158,3 +158,29 @@ test('BYOK general privacy link switches and focuses the existing tab without ch
     assert.equal(doc.querySelector('[role=tabpanel]:not([hidden])').dataset.settingsPage, 'privacy');
   } finally { dom.window.close(); }
 });
+
+test('consent is kept when the toggle reports programmatic changes, as Obsidian\'s toggle does', async () => {
+  const fixture = setup();
+  const { dom, plugin, tab, modals, rows, Setting } = fixture;
+  const addToggle = Setting.prototype.addToggle;
+  Setting.prototype.addToggle = function(build) {
+    return addToggle.call(this, toggle => {
+      const { setValue, onChange } = toggle; let on = false, notify = () => {};
+      toggle.setValue = value => { if (on !== value) { on = value; setValue(value); notify(value); } return toggle; };
+      toggle.onChange = action => { notify = action; onChange(toggle.setValue); return toggle; };
+      build(toggle);
+    });
+  };
+  try {
+    tab.display();
+    const consent = fixture.row('Allow this configuration to process text'), dialogs = modals.length;
+    consent.change(true);
+    assert.equal(modals.length, dialogs + 1);
+    await rows.at(-1).click();
+    assert.ok(hasByokConsent(plugin.settings.byokProfiles[0]));
+    assert.equal(modals.length, dialogs + 1);
+    assert.equal(consent.controlEl.querySelector('input').checked, true);
+    await consent.change(false);
+    assert.equal(plugin.settings.byokProfiles[0].consent, '');
+  } finally { Setting.prototype.addToggle = addToggle; dom.window.close(); }
+});

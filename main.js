@@ -43422,7 +43422,15 @@ var require_byok_settings = __commonJS({
       )).addText((text) => text.setValue(String(profile.chunkLimit)).onChange((value) => {
         if (/^\d+$/.test(value) && Number(value) >= 50 && Number(value) <= (profile.provider === "openai-realtime" ? 800 : 2e3)) return update({ chunkLimit: Number(value) });
       }));
-      let consentToggle;
+      let consentToggle, syncingConsent = false;
+      const showConsent = (value) => {
+        syncingConsent = true;
+        try {
+          consentToggle?.setValue(value);
+        } finally {
+          syncingConsent = false;
+        }
+      };
       const consentSetting = new Setting(consentHost).setName(t("Allow this configuration to process text", "\u5141\u8BB8\u6B64\u914D\u7F6E\u5904\u7406\u6717\u8BFB\u6587\u672C"));
       const riskText = t(
         "Reading text and credentials go to the endpoint you configure, which may forward text to upstream providers. Requests, including previews, may cost money. No-training and zero data retention (ZDR) are NOT verified or enforced by this plugin for BYOK. Review the destination, service, intermediary and account policies yourself. This permission authorizes synthesis, not model training. Revoking permission cannot recall data already sent.",
@@ -43440,8 +43448,9 @@ var require_byok_settings = __commonJS({
       consentSetting.addToggle((toggle) => {
         consentToggle = toggle;
         toggle.setValue(hasByokConsent(profile)).onChange((value) => {
+          if (syncingConsent) return;
           if (!value) return update({ consent: "" });
-          toggle.setValue(false);
+          showConsent(false);
           const current = find();
           const error = getByokConfigurationError2(current, false) || credentialError(current);
           if (error) {
@@ -43470,7 +43479,7 @@ ${riskText}`,
         apiNotice.settingEl.hidden = !notice;
         apiNotice.setDesc(notice);
         const allowed = hasByokConsent(current);
-        consentToggle?.setValue(allowed);
+        showConsent(allowed);
         const state = allowed ? t("Authorized for this configuration.", "\u5DF2\u6388\u6743\u6B64\u914D\u7F6E\u3002") : t("Not authorized. Complete the API configuration before enabling.", "\u5C1A\u672A\u6388\u6743\u3002\u8BF7\u5148\u5B8C\u5584\u63A5\u53E3\u914D\u7F6E\uFF0C\u518D\u5F00\u542F\u6388\u6743\u3002");
         consentSetting.setDesc(`${state}
 ${current?.endpoint || ""}
