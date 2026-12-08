@@ -65,7 +65,8 @@ const { BufferingHint, renderBufferingHint } = require('./buffering-hint');
 const { kindFor, followState, resetFollowPause, toggleFollowing, updateFollowButton } = require('./reading-follow');
 const { locateReading } = require('./locate-reading');
 const { MIMO_ENDPOINT, MIMO_DEFAULTS, MIMO_VOICES, MIMO_MAX_CHUNK_CHARS, normalizeMimoSettings, buildMimoRequestBody, decodeMimoAudio } = require('./mimo-tts');
-const { BYOK_DEFAULTS, normalizeByokSettings, getByokProfile, getByokConfigurationError, assertByokAuthorized, buildByokRequest, safeByokRequestError } = require('./byok-tts');
+const { BYOK_DEFAULTS, normalizeByokSettings, getByokProfile, needsByokCredential, getByokConfigurationError, assertByokAuthorized, buildByokRequest, safeByokRequestError } = require('./byok-tts');
+const { loopbackLookup } = require('./local-speech-server');
 const { displayByokSettings } = require('./byok-settings');
 const {
   MAX_EXPORTED_AUDIO_BYTES,
@@ -4941,7 +4942,7 @@ class CosyVoiceReaderPlugin extends Plugin {
     if (speechEngine === 'byok-tts') {
       const profile = getByokProfile(this.settings);
       const error = getByokConfigurationError(profile)
-        || getRemoteCredentialConfigurationError(profile, this.vaultBasePath, this.app, 'BYOK API');
+        || (needsByokCredential(profile) && getRemoteCredentialConfigurationError(profile, this.vaultBasePath, this.app, 'BYOK API'));
       if (error) { new Notice(error, 10000); return null; }
     }
     if (speechEngine === 'system-tts' && !systemSpeechAvailable()) {
@@ -6541,7 +6542,7 @@ class CosyVoiceReaderPlugin extends Plugin {
     }
   }
 
-  async requestRemoteAudioOnce({ endpoint, headers, body, outputPath, session, serviceLabel, expectedContentType, failureHint, decodeAudio, waitAttempt }) {
+  async requestRemoteAudioOnce({ endpoint, headers, body, outputPath, session, serviceLabel, expectedContentType, failureHint, decodeAudio, waitAttempt, loopback }) {
     await new Promise((resolve, reject) => {
       const wait = session.readingWait;
       let settled = false, gotResponse = false, closed = false, manualError = null;
@@ -6555,9 +6556,11 @@ class CosyVoiceReaderPlugin extends Plugin {
         callback(value);
       };
 
-      const request = https.request(endpoint, {
+      // Only a validated local BYOK profile sets `loopback`; every other request stays on HTTPS.
+      const request = (loopback ? require('http') : https).request(endpoint, {
         method: 'POST',
         headers,
+        ...(loopback ? { lookup: loopbackLookup } : {}),
       }, (response) => {
         gotResponse = true;
         if (manualError || settled) { response.destroy(); return; }
@@ -6731,9 +6734,10 @@ class CosyVoiceReaderPlugin extends Plugin {
   async runByokTts(inputPath, outputPath, session) {
     const profile = getByokProfile(session.synthesisSettings || this.settings);
     assertByokAuthorized(profile, this.settings);
-    const apiKey = profile.credentialSource === 'obsidian-secret'
-      ? await this.readObsidianSecret(profile.secretName, 'BYOK API')
-      : await this.readSecretFileOutsideVault(profile.keyPath, 'BYOK API');
+    const apiKey = !needsByokCredential(profile) ? ''
+      : profile.credentialSource === 'obsidian-secret'
+        ? await this.readObsidianSecret(profile.secretName, 'BYOK API')
+        : await this.readSecretFileOutsideVault(profile.keyPath, 'BYOK API');
     const text = await fs.promises.readFile(inputPath, 'utf8');
     assertByokAuthorized(profile, this.settings);
     if (!this.isActive(session)) throw new Error('Reading stopped.');
@@ -6764,7 +6768,7 @@ class CosyVoiceReaderPlugin extends Plugin {
       });
     } catch (error) {
       // Do not surface server bodies, custom endpoint paths or echoed credentials.
-      throw safeByokRequestError(error);
+      throw safeByokRequestError(error, profile);
     }
   }
 

@@ -3,8 +3,8 @@
 const { Modal, Setting, SecretComponent, Notice } = require('obsidian');
 const { translate } = require('./i18n');
 const { disclosure } = require('./engine-setup');
-const { BYOK_PROVIDERS, MAX_BYOK_PROFILES, createByokProfile, getByokProfile, updateByokProfile,
-  getByokConfigurationError, byokConsentFingerprint, hasByokConsent } = require('./byok-tts');
+const { BYOK_PROVIDERS, MAX_BYOK_PROFILES, createByokProfile, getByokProfile, updateByokProfile, isLocalByokProfile,
+  needsByokCredential, getByokConfigurationError, byokConsentFingerprint, hasByokConsent } = require('./byok-tts');
 const { openAiSpeechNotice, REALTIME_VOICES } = require('./openai-speech-policy');
 
 class ByokConfirmModal extends Modal {
@@ -51,8 +51,8 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
   };
 
   new Setting(containerEl).setName(t('Custom speech API (BYOK)', '自定义语音 API（BYOK）'))
-    .setDesc(t('OpenAI-compatible speech, ElevenLabs, MiniMax, or experimental OpenAI Realtime (WAV). Chat-only compatibility is not enough. Credentials go directly to the configured service.',
-      '支持 OpenAI 兼容语音接口、ElevenLabs、MiniMax，以及实验性 OpenAI Realtime（WAV）。仅兼容聊天接口不能用于朗读；密钥直接发送到配置的服务。'));
+    .setDesc(t('OpenAI-compatible speech, ElevenLabs, MiniMax, experimental OpenAI Realtime (WAV), or an OpenAI-compatible speech server on this computer. Chat-only compatibility is not enough. Credentials go directly to the configured service.',
+      '支持 OpenAI 兼容语音接口、ElevenLabs、MiniMax、实验性 OpenAI Realtime（WAV），以及本机上的 OpenAI 兼容语音服务。仅兼容聊天接口不能用于朗读；密钥直接发送到配置的服务。'));
   new Setting(containerEl).setName(t('API profile', '接口配置'))
     .addDropdown(dropdown => {
       profileDropdown = dropdown;
@@ -75,12 +75,17 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
         await plugin.saveSettings(); tab.display();
       }));
   if (!profile) return;
+  const local = isLocalByokProfile(profile);
   const consentHost = containerEl.createDiv({ cls: 'note-reader-byok-consent' });
   const apiNotice = new Setting(containerEl).setName(t('OpenAI API notice', 'OpenAI 接口提醒'));
   if (profile.provider === 'openai-realtime') new Setting(containerEl)
     .setName(t('Experimental Realtime reading', '实验性 Realtime 朗读'))
     .setDesc(t('Separate short-lived session per segment; no microphone or tools. Audio is checked against its transcript before playback and WAV export. Mismatches stop reading. Numbers may fail this conservative check. Audio-token billing applies; no automatic retry or privacy guarantee. Live account and mobile-device validation is still required.',
       '每段独立短期会话，不使用麦克风或工具。音频转写通过核对后才播放或导出 WAV，不一致则停止；数字读法差异也可能被拦截。按音频 token 计费，不自动重试、不保证 ZDR。仍需真实账户和移动真机验证。'));
+  if (local) new Setting(containerEl)
+    .setName(t('Speech server on this computer', '本机语音服务'))
+    .setDesc(t('For an OpenAI-compatible speech server that runs on this computer, such as Kokoro-FastAPI. Reading text is sent to that address and nowhere else. Only http:// on localhost, 127.0.0.1 or [::1] is accepted, and redirects are not followed. An API key is optional.',
+      '用于在本机运行的 OpenAI 兼容语音服务，例如 Kokoro-FastAPI。朗读文本只发送到该地址，不会发送到其他地方。仅接受 localhost、127.0.0.1 或 [::1] 上的 http:// 地址，且不跟随重定向。API 密钥可选。'));
 
   new Setting(containerEl).setName(t('Profile name', '配置名称'))
     .setDesc(t('Default names follow the API type. A name you enter is kept.', '默认名称随接口类型更新；手动命名后保留自定义名称。'))
@@ -105,8 +110,9 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
   const endpointSetting = new Setting(containerEl).setName(t('Speech endpoint', '语音接口地址'))
     .setDesc(t('Changing this address clears credential references and requires new consent. Stored secrets are not deleted.',
       '修改地址会清除密钥关联并要求重新确认；已保存的秘密不会被删除。'));
-  if (profile.provider === 'openai-compatible') {
-    endpointSetting.addText(text => text.setValue(profile.endpoint).setPlaceholder('https://api.example.com/v1/audio/speech')
+  if (profile.provider === 'openai-compatible' || local) {
+    endpointSetting.addText(text => text.setValue(profile.endpoint)
+      .setPlaceholder(local ? BYOK_PROVIDERS[profile.provider].endpoint : 'https://api.example.com/v1/audio/speech')
       .onChange(value => update({ endpoint: value }, false)));
   } else {
     endpointSetting.addDropdown(dropdown => {
@@ -164,11 +170,14 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
     try { consentToggle?.setValue(value); } finally { syncingConsent = false; }
   };
   const consentSetting = new Setting(consentHost).setName(t('Allow this configuration to process text', '允许此配置处理朗读文本'));
-  const riskText = t(
+  const riskText = local ? t(
+    'Reading text, and the API key if one is selected, go to the server at this address on this computer; the plugin sends them nowhere else. It cannot see what that server does with them: a server that forwards text to another machine or an online service is outside this check, so review how yours is set up. This permission authorizes synthesis only.',
+    '朗读文本以及所选的 API 密钥（如有）只发送到此地址的本机服务，插件不会把它们发送到其他地方。插件无法得知该服务如何处理这些内容：如果它把文本转发到其他设备或在线服务，则不在此检查范围内，请自行确认其配置。此授权仅用于合成。') : t(
     'Reading text and credentials go to the endpoint you configure, which may forward text to upstream providers. Requests, including previews, may cost money. No-training and zero data retention (ZDR) are NOT verified or enforced by this plugin for BYOK. Review the destination, service, intermediary and account policies yourself. This permission authorizes synthesis, not model training. Revoking permission cannot recall data already sent.',
     '朗读文本及密钥将发送到你配置的接口，服务可能继续转发文本给上游。包括试听在内的请求可能产生费用。对于 BYOK，插件无法核实或强制“不用于训练”和“零数据保留（ZDR）”；请自行核对目标地址、服务商、中转服务及账户政策。此授权仅用于合成，不代表同意模型训练。撤销授权不能收回已经发送的数据。');
   const details = consentHost.createEl('details');
-  details.createEl('summary', { text: t('BYOK processing and billing risks', 'BYOK 数据处理与费用风险') });
+  details.createEl('summary', { text: local ? t('What a local server receives', '本机服务会收到什么')
+    : t('BYOK processing and billing risks', 'BYOK 数据处理与费用风险') });
   details.createEl('p', { text: riskText });
   const privacyLink = consentHost.createEl('button', {
     text: t('View general privacy information', '查看通用隐私说明'),
@@ -182,10 +191,11 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
       if (!value) return update({ consent: '' });
       showConsent(false);
       const current = find();
-      const error = getByokConfigurationError(current, false) || credentialError(current);
+      const error = getByokConfigurationError(current, false) || (needsByokCredential(current) && credentialError(current));
       if (error) { new Notice(error, 10000); return; }
       const fingerprint = byokConsentFingerprint(current);
-      new ByokConfirmModal(plugin, t('Confirm BYOK privacy and billing risks', '确认 BYOK 隐私与费用风险'),
+      new ByokConfirmModal(plugin, local ? t('Confirm the local speech server', '确认本机语音服务')
+        : t('Confirm BYOK privacy and billing risks', '确认 BYOK 隐私与费用风险'),
         `${current.endpoint}\n${current.model} / ${current.voice}\n\n${riskText}`, async () => {
           if (byokConsentFingerprint(find()) !== fingerprint) throw new Error(t('Configuration changed; review it again.', '配置已变更，请重新确认。'));
           await update({ consent: fingerprint });
@@ -201,7 +211,8 @@ function displayByokSettings(tab, containerEl, { canUseSecrets, credentialError,
     showConsent(allowed);
     const state = allowed ? t('Authorized for this configuration.', '已授权此配置。')
       : t('Not authorized. Complete the API configuration before enabling.', '尚未授权。请先完善接口配置，再开启授权。');
-    consentSetting.setDesc(`${state}\n${current?.endpoint || ''}\n${t('Online processing may incur charges; no-training and ZDR are not guaranteed.', '在线处理可能产生费用；不保证不用于训练或 ZDR。')}`);
+    consentSetting.setDesc(`${state}\n${current?.endpoint || ''}\n${local ? t('Text is sent only to this computer.', '文本只发送到本机。')
+      : t('Online processing may incur charges; no-training and ZDR are not guaranteed.', '在线处理可能产生费用；不保证不用于训练或 ZDR。')}`);
     const option = Array.from(profileDropdown.selectEl.options).find(item => item.value === current?.id);
     if (option && current) option.textContent = profileLabel(current);
   };

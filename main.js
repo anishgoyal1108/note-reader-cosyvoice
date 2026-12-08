@@ -1321,6 +1321,7 @@ var require_engine_setup = __commonJS({
       const text = String(error?.message || error || "");
       const t = (en, zh) => chinese ? zh : en;
       if (/configuration incomplete/i.test(text)) return t("Configuration incomplete. Check the authorization, required fields and API secret.", "\u914D\u7F6E\u5C1A\u672A\u5B8C\u6210\uFF0C\u8BF7\u68C0\u67E5\u5728\u7EBF\u6388\u6743\u3001\u5FC5\u586B\u9879\u548C API \u79D8\u5BC6\u3002");
+      if (/local speech server/i.test(text)) return t("Check that the local speech server is running and that its address, model and voice are correct.", "\u8BF7\u786E\u8BA4\u672C\u673A\u8BED\u97F3\u670D\u52A1\u5DF2\u542F\u52A8\uFF0C\u5E76\u68C0\u67E5\u5730\u5740\u3001\u6A21\u578B\u548C\u97F3\u8272\u3002");
       if (/consent|permission|授权|允许.*处理/i.test(text)) return t("Allow online processing for this configuration before testing.", "\u8BF7\u5148\u5141\u8BB8\u5F53\u524D\u914D\u7F6E\u8FDB\u884C\u5728\u7EBF\u5904\u7406\uFF0C\u518D\u6D4B\u8BD5\u3002");
       if (/secret|credential|key|401|密钥|秘密/i.test(text)) return t("Check the selected API secret and its validity.", "\u8BF7\u68C0\u67E5\u6240\u9009 API \u79D8\u5BC6\u53CA\u5BC6\u94A5\u662F\u5426\u6709\u6548\u3002");
       if (/429|quota|balance|credit|额度|余额/i.test(text)) return t("Check account balance or request limits, then try again later.", "\u8BF7\u68C0\u67E5\u8D26\u53F7\u4F59\u989D\u6216\u8BF7\u6C42\u9650\u989D\uFF0C\u7A0D\u540E\u518D\u8BD5\u3002");
@@ -43039,6 +43040,32 @@ var require_openai_speech_policy = __commonJS({
   }
 });
 
+// src/local-speech-server.js
+var require_local_speech_server = __commonJS({
+  "src/local-speech-server.js"(exports2, module2) {
+    "use strict";
+    var LOCAL_SPEECH_PROVIDER = "openai-local";
+    var LOOPBACK_IPV4 = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+    function isLoopbackAddress(address) {
+      return address === "::1" || LOOPBACK_IPV4.test(address);
+    }
+    function isLoopbackHostname(hostname) {
+      return hostname === "localhost" || isLoopbackAddress(String(hostname).replace(/^\[(.*)\]$/, "$1"));
+    }
+    function loopbackLookup2(hostname, options, callback, lookup = require("dns").lookup) {
+      lookup(hostname, { ...options, all: true }, (error, addresses) => {
+        if (error) return callback(error);
+        if (!addresses.length || !addresses.every((item) => isLoopbackAddress(item.address))) {
+          return callback(Object.assign(new Error("The local speech address does not resolve to this computer."), { code: "ENOTLOOPBACK" }));
+        }
+        if (options.all) callback(null, addresses);
+        else callback(null, addresses[0].address, addresses[0].family);
+      });
+    }
+    module2.exports = { LOCAL_SPEECH_PROVIDER, isLoopbackAddress, isLoopbackHostname, loopbackLookup: loopbackLookup2 };
+  }
+});
+
 // src/byok-tts.js
 var require_byok_tts = __commonJS({
   "src/byok-tts.js"(exports2, module2) {
@@ -43046,12 +43073,14 @@ var require_byok_tts = __commonJS({
     var { createHash, randomUUID } = require("crypto");
     var { extractMp3Frames } = require_audio_export();
     var { REALTIME_ENDPOINT, REALTIME_MODEL, realtimeConfigurationError } = require_openai_speech_policy();
+    var { LOCAL_SPEECH_PROVIDER, isLoopbackHostname } = require_local_speech_server();
     var BYOK_DEFAULTS2 = { byokProfiles: [], byokActiveProfileId: "" };
     var BYOK_PROVIDERS = {
       "openai-realtime": { name: "OpenAI Realtime (experimental)", endpoint: REALTIME_ENDPOINT, model: REALTIME_MODEL, voice: "coral", chunkLimit: 200, docs: "https://developers.openai.com/api/docs/guides/realtime" },
       "openai-compatible": { name: "OpenAI-compatible", endpoint: "https://api.openai.com/v1/audio/speech", model: "gpt-4o-mini-tts", voice: "coral", docs: "https://developers.openai.com/api/docs/guides/text-to-speech" },
       elevenlabs: { name: "ElevenLabs", endpoint: "https://api.elevenlabs.io/v1/text-to-speech", model: "eleven_multilingual_v2", voice: "", docs: "https://elevenlabs.io/docs/api-reference/text-to-speech/convert" },
-      minimax: { name: "MiniMax", endpoint: "https://api.minimax.io/v1/t2a_v2", model: "speech-2.8-hd", voice: "", docs: "https://platform.minimax.io/docs/api-reference/speech-t2a-http" }
+      minimax: { name: "MiniMax", endpoint: "https://api.minimax.io/v1/t2a_v2", model: "speech-2.8-hd", voice: "", docs: "https://platform.minimax.io/docs/api-reference/speech-t2a-http" },
+      [LOCAL_SPEECH_PROVIDER]: { name: "Local server (OpenAI-compatible)", endpoint: "http://127.0.0.1:8880/v1/audio/speech", model: "kokoro", voice: "af_bella" }
     };
     var MAX_BYOK_PROFILES = 20;
     var clean = (value, max = 256) => typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -43097,7 +43126,25 @@ var require_byok_tts = __commonJS({
     function getByokProfile2(settings) {
       return settings?.byokProfiles?.find((profile) => profile.id === settings.byokActiveProfileId) || null;
     }
+    function isLocalByokProfile(profile) {
+      return profile?.provider === LOCAL_SPEECH_PROVIDER;
+    }
+    function needsByokCredential2(profile) {
+      return !isLocalByokProfile(profile) || Boolean(profile.credentialSource === "key-file" ? profile.keyPath : profile.secretName);
+    }
+    function validateLocalEndpoint(profile) {
+      const invalid = () => byokError("A local server address must be http:// on localhost, 127.0.0.1 or [::1], without embedded credentials, query parameters or fragments. / \u672C\u673A\u670D\u52A1\u5730\u5740\u987B\u4E3A http://\uFF0C\u4E3B\u673A\u4E3A localhost\u3001127.0.0.1 \u6216 [::1]\uFF0C\u4E0D\u80FD\u542B\u5BC6\u94A5\u3001\u67E5\u8BE2\u53C2\u6570\u6216\u7247\u6BB5\u3002");
+      let url;
+      try {
+        url = new URL(profile.endpoint);
+      } catch {
+        throw invalid();
+      }
+      if (url.protocol !== "http:" || !isLoopbackHostname(url.hostname) || url.username || url.password || url.search || url.hash || /[\s\\]/.test(profile.endpoint)) throw invalid();
+      return url.href;
+    }
     function validateByokEndpoint(profile) {
+      if (isLocalByokProfile(profile)) return validateLocalEndpoint(profile);
       let url;
       try {
         url = new URL(profile.endpoint);
@@ -43203,7 +43250,8 @@ var require_byok_tts = __commonJS({
       if (profile?.provider === "openai-realtime") throw byokError("Use the separate Realtime transport. / \u8BF7\u4F7F\u7528\u72EC\u7ACB\u7684 Realtime \u8FDE\u63A5\u3002");
       const error = getByokConfigurationError2(profile);
       if (error) throw byokError(error.replace(/^BYOK: /, ""));
-      if (typeof apiKey !== "string" || !apiKey.trim() || /[\r\n]/.test(apiKey)) throw byokError("Invalid API credential. / API \u5BC6\u94A5\u65E0\u6548\u3002");
+      const keyless = !needsByokCredential2(profile);
+      if (keyless ? apiKey !== "" : typeof apiKey !== "string" || !apiKey.trim() || /[\r\n]/.test(apiKey)) throw byokError("Invalid API credential. / API \u5BC6\u94A5\u65E0\u6548\u3002");
       if (typeof text !== "string" || !text.trim() || text.length > profile.chunkLimit) throw byokError("Empty text or segment exceeds the profile limit. / \u6587\u672C\u4E3A\u7A7A\u6216\u8D85\u51FA\u5F53\u524D\u914D\u7F6E\u7684\u5206\u6BB5\u4E0A\u9650\u3002");
       let endpoint = validateByokEndpoint(profile);
       const headers = { "Content-Type": "application/json", Accept: profile.provider === "minimax" ? "application/json" : "audio/mpeg" };
@@ -43213,7 +43261,7 @@ var require_byok_tts = __commonJS({
         headers["xi-api-key"] = apiKey;
         body = { text, model_id: profile.model };
       } else {
-        headers.Authorization = `Bearer ${apiKey}`;
+        if (!keyless) headers.Authorization = `Bearer ${apiKey}`;
         body = profile.provider === "minimax" ? { model: profile.model, text, stream: false, voice_setting: { voice_id: profile.voice, speed: 1 }, audio_setting: { format: "mp3", sample_rate: 32e3, bitrate: 128e3, channel: 1 }, output_format: "hex" } : { model: profile.model, input: text, voice: profile.voice, response_format: "mp3", speed: 1 };
       }
       return {
@@ -43222,13 +43270,14 @@ var require_byok_tts = __commonJS({
         body: JSON.stringify(body),
         serviceLabel: "BYOK TTS",
         decodeAudio: profile.provider === "minimax" ? decodeMinimaxAudio : decodeByokMp3,
-        retryTemporaryFailures: false
+        retryTemporaryFailures: false,
+        loopback: isLocalByokProfile(profile)
       };
     }
-    function safeByokRequestError2(error) {
+    function safeByokRequestError2(error, profile) {
       if (error?.byokSafe || error?.realtimeSafe) return error;
       const status = Number(error?.statusCode);
-      const detail = status === 401 || status === 403 ? "Check the API key and account permissions. / \u8BF7\u68C0\u67E5\u5BC6\u94A5\u548C\u8D26\u6237\u6743\u9650\u3002" : status === 402 ? "Insufficient balance or billing quota. / \u4F59\u989D\u4E0D\u8DB3\u6216\u8BA1\u8D39\u989D\u5EA6\u5DF2\u7528\u5C3D\u3002" : status === 429 ? "Rate or quota limit reached. / \u8BF7\u6C42\u9891\u7387\u6216\u989D\u5EA6\u8D85\u9650\u3002" : status >= 300 && status < 400 ? "Redirects are not followed; check the endpoint. / \u4E0D\u4F1A\u8DDF\u968F\u91CD\u5B9A\u5411\uFF0C\u8BF7\u68C0\u67E5\u63A5\u53E3\u5730\u5740\u3002" : "Check connectivity, HTTPS endpoint, speech model, voice and account. / \u8BF7\u68C0\u67E5\u7F51\u7EDC\u3001HTTPS \u63A5\u53E3\u3001\u8BED\u97F3\u6A21\u578B\u3001\u97F3\u8272\u548C\u8D26\u6237\u3002";
+      const detail = status === 401 || status === 403 ? "Check the API key and account permissions. / \u8BF7\u68C0\u67E5\u5BC6\u94A5\u548C\u8D26\u6237\u6743\u9650\u3002" : status === 402 ? "Insufficient balance or billing quota. / \u4F59\u989D\u4E0D\u8DB3\u6216\u8BA1\u8D39\u989D\u5EA6\u5DF2\u7528\u5C3D\u3002" : status === 429 ? "Rate or quota limit reached. / \u8BF7\u6C42\u9891\u7387\u6216\u989D\u5EA6\u8D85\u9650\u3002" : status >= 300 && status < 400 ? "Redirects are not followed; check the endpoint. / \u4E0D\u4F1A\u8DDF\u968F\u91CD\u5B9A\u5411\uFF0C\u8BF7\u68C0\u67E5\u63A5\u53E3\u5730\u5740\u3002" : isLocalByokProfile(profile) ? "Check that the local speech server is running and that its address, model and voice are correct. / \u8BF7\u786E\u8BA4\u672C\u673A\u8BED\u97F3\u670D\u52A1\u5DF2\u542F\u52A8\uFF0C\u5E76\u68C0\u67E5\u5730\u5740\u3001\u6A21\u578B\u548C\u97F3\u8272\u3002" : "Check connectivity, HTTPS endpoint, speech model, voice and account. / \u8BF7\u68C0\u67E5\u7F51\u7EDC\u3001HTTPS \u63A5\u53E3\u3001\u8BED\u97F3\u6A21\u578B\u3001\u97F3\u8272\u548C\u8D26\u6237\u3002";
       return byokError(`${Number.isInteger(status) && status >= 100 && status <= 599 ? `HTTP ${status}. ` : ""}${detail} No automatic retry. / \u672A\u81EA\u52A8\u91CD\u8BD5\u3002`);
     }
     module2.exports = {
@@ -43238,6 +43287,8 @@ var require_byok_tts = __commonJS({
       createByokProfile,
       normalizeByokSettings: normalizeByokSettings2,
       getByokProfile: getByokProfile2,
+      isLocalByokProfile,
+      needsByokCredential: needsByokCredential2,
       validateByokEndpoint,
       byokConsentFingerprint,
       hasByokConsent,
@@ -43265,6 +43316,8 @@ var require_byok_settings = __commonJS({
       createByokProfile,
       getByokProfile: getByokProfile2,
       updateByokProfile,
+      isLocalByokProfile,
+      needsByokCredential: needsByokCredential2,
       getByokConfigurationError: getByokConfigurationError2,
       byokConsentFingerprint,
       hasByokConsent
@@ -43321,8 +43374,8 @@ var require_byok_settings = __commonJS({
         if (redraw) tab.display();
       };
       new Setting(containerEl).setName(t("Custom speech API (BYOK)", "\u81EA\u5B9A\u4E49\u8BED\u97F3 API\uFF08BYOK\uFF09")).setDesc(t(
-        "OpenAI-compatible speech, ElevenLabs, MiniMax, or experimental OpenAI Realtime (WAV). Chat-only compatibility is not enough. Credentials go directly to the configured service.",
-        "\u652F\u6301 OpenAI \u517C\u5BB9\u8BED\u97F3\u63A5\u53E3\u3001ElevenLabs\u3001MiniMax\uFF0C\u4EE5\u53CA\u5B9E\u9A8C\u6027 OpenAI Realtime\uFF08WAV\uFF09\u3002\u4EC5\u517C\u5BB9\u804A\u5929\u63A5\u53E3\u4E0D\u80FD\u7528\u4E8E\u6717\u8BFB\uFF1B\u5BC6\u94A5\u76F4\u63A5\u53D1\u9001\u5230\u914D\u7F6E\u7684\u670D\u52A1\u3002"
+        "OpenAI-compatible speech, ElevenLabs, MiniMax, experimental OpenAI Realtime (WAV), or an OpenAI-compatible speech server on this computer. Chat-only compatibility is not enough. Credentials go directly to the configured service.",
+        "\u652F\u6301 OpenAI \u517C\u5BB9\u8BED\u97F3\u63A5\u53E3\u3001ElevenLabs\u3001MiniMax\u3001\u5B9E\u9A8C\u6027 OpenAI Realtime\uFF08WAV\uFF09\uFF0C\u4EE5\u53CA\u672C\u673A\u4E0A\u7684 OpenAI \u517C\u5BB9\u8BED\u97F3\u670D\u52A1\u3002\u4EC5\u517C\u5BB9\u804A\u5929\u63A5\u53E3\u4E0D\u80FD\u7528\u4E8E\u6717\u8BFB\uFF1B\u5BC6\u94A5\u76F4\u63A5\u53D1\u9001\u5230\u914D\u7F6E\u7684\u670D\u52A1\u3002"
       ));
       new Setting(containerEl).setName(t("API profile", "\u63A5\u53E3\u914D\u7F6E")).addDropdown((dropdown) => {
         profileDropdown = dropdown;
@@ -43347,11 +43400,16 @@ var require_byok_settings = __commonJS({
         tab.display();
       }));
       if (!profile) return;
+      const local = isLocalByokProfile(profile);
       const consentHost = containerEl.createDiv({ cls: "note-reader-byok-consent" });
       const apiNotice = new Setting(containerEl).setName(t("OpenAI API notice", "OpenAI \u63A5\u53E3\u63D0\u9192"));
       if (profile.provider === "openai-realtime") new Setting(containerEl).setName(t("Experimental Realtime reading", "\u5B9E\u9A8C\u6027 Realtime \u6717\u8BFB")).setDesc(t(
         "Separate short-lived session per segment; no microphone or tools. Audio is checked against its transcript before playback and WAV export. Mismatches stop reading. Numbers may fail this conservative check. Audio-token billing applies; no automatic retry or privacy guarantee. Live account and mobile-device validation is still required.",
         "\u6BCF\u6BB5\u72EC\u7ACB\u77ED\u671F\u4F1A\u8BDD\uFF0C\u4E0D\u4F7F\u7528\u9EA6\u514B\u98CE\u6216\u5DE5\u5177\u3002\u97F3\u9891\u8F6C\u5199\u901A\u8FC7\u6838\u5BF9\u540E\u624D\u64AD\u653E\u6216\u5BFC\u51FA WAV\uFF0C\u4E0D\u4E00\u81F4\u5219\u505C\u6B62\uFF1B\u6570\u5B57\u8BFB\u6CD5\u5DEE\u5F02\u4E5F\u53EF\u80FD\u88AB\u62E6\u622A\u3002\u6309\u97F3\u9891 token \u8BA1\u8D39\uFF0C\u4E0D\u81EA\u52A8\u91CD\u8BD5\u3001\u4E0D\u4FDD\u8BC1 ZDR\u3002\u4ECD\u9700\u771F\u5B9E\u8D26\u6237\u548C\u79FB\u52A8\u771F\u673A\u9A8C\u8BC1\u3002"
+      ));
+      if (local) new Setting(containerEl).setName(t("Speech server on this computer", "\u672C\u673A\u8BED\u97F3\u670D\u52A1")).setDesc(t(
+        "For an OpenAI-compatible speech server that runs on this computer, such as Kokoro-FastAPI. Reading text is sent to that address and nowhere else. Only http:// on localhost, 127.0.0.1 or [::1] is accepted, and redirects are not followed. An API key is optional.",
+        "\u7528\u4E8E\u5728\u672C\u673A\u8FD0\u884C\u7684 OpenAI \u517C\u5BB9\u8BED\u97F3\u670D\u52A1\uFF0C\u4F8B\u5982 Kokoro-FastAPI\u3002\u6717\u8BFB\u6587\u672C\u53EA\u53D1\u9001\u5230\u8BE5\u5730\u5740\uFF0C\u4E0D\u4F1A\u53D1\u9001\u5230\u5176\u4ED6\u5730\u65B9\u3002\u4EC5\u63A5\u53D7 localhost\u3001127.0.0.1 \u6216 [::1] \u4E0A\u7684 http:// \u5730\u5740\uFF0C\u4E14\u4E0D\u8DDF\u968F\u91CD\u5B9A\u5411\u3002API \u5BC6\u94A5\u53EF\u9009\u3002"
       ));
       new Setting(containerEl).setName(t("Profile name", "\u914D\u7F6E\u540D\u79F0")).setDesc(t("Default names follow the API type. A name you enter is kept.", "\u9ED8\u8BA4\u540D\u79F0\u968F\u63A5\u53E3\u7C7B\u578B\u66F4\u65B0\uFF1B\u624B\u52A8\u547D\u540D\u540E\u4FDD\u7559\u81EA\u5B9A\u4E49\u540D\u79F0\u3002")).addText((text) => text.setValue(profile.name).onChange((value) => update({ name: value }))).addExtraButton((button) => button.setIcon("trash-2").setTooltip(t("Delete profile", "\u5220\u9664\u914D\u7F6E")).onClick(() => {
         new ByokConfirmModal(
@@ -43378,8 +43436,8 @@ var require_byok_settings = __commonJS({
         "Changing this address clears credential references and requires new consent. Stored secrets are not deleted.",
         "\u4FEE\u6539\u5730\u5740\u4F1A\u6E05\u9664\u5BC6\u94A5\u5173\u8054\u5E76\u8981\u6C42\u91CD\u65B0\u786E\u8BA4\uFF1B\u5DF2\u4FDD\u5B58\u7684\u79D8\u5BC6\u4E0D\u4F1A\u88AB\u5220\u9664\u3002"
       ));
-      if (profile.provider === "openai-compatible") {
-        endpointSetting.addText((text) => text.setValue(profile.endpoint).setPlaceholder("https://api.example.com/v1/audio/speech").onChange((value) => update({ endpoint: value }, false)));
+      if (profile.provider === "openai-compatible" || local) {
+        endpointSetting.addText((text) => text.setValue(profile.endpoint).setPlaceholder(local ? BYOK_PROVIDERS[profile.provider].endpoint : "https://api.example.com/v1/audio/speech").onChange((value) => update({ endpoint: value }, false)));
       } else {
         endpointSetting.addDropdown((dropdown) => {
           if (profile.provider === "minimax") dropdown.addOption("https://api.minimax.io/v1/t2a_v2", t("International", "\u56FD\u9645\u7AD9")).addOption("https://api.minimaxi.com/v1/t2a_v2", t("Mainland China", "\u56FD\u5185\u7AD9"));
@@ -43432,12 +43490,15 @@ var require_byok_settings = __commonJS({
         }
       };
       const consentSetting = new Setting(consentHost).setName(t("Allow this configuration to process text", "\u5141\u8BB8\u6B64\u914D\u7F6E\u5904\u7406\u6717\u8BFB\u6587\u672C"));
-      const riskText = t(
+      const riskText = local ? t(
+        "Reading text, and the API key if one is selected, go to the server at this address on this computer; the plugin sends them nowhere else. It cannot see what that server does with them: a server that forwards text to another machine or an online service is outside this check, so review how yours is set up. This permission authorizes synthesis only.",
+        "\u6717\u8BFB\u6587\u672C\u4EE5\u53CA\u6240\u9009\u7684 API \u5BC6\u94A5\uFF08\u5982\u6709\uFF09\u53EA\u53D1\u9001\u5230\u6B64\u5730\u5740\u7684\u672C\u673A\u670D\u52A1\uFF0C\u63D2\u4EF6\u4E0D\u4F1A\u628A\u5B83\u4EEC\u53D1\u9001\u5230\u5176\u4ED6\u5730\u65B9\u3002\u63D2\u4EF6\u65E0\u6CD5\u5F97\u77E5\u8BE5\u670D\u52A1\u5982\u4F55\u5904\u7406\u8FD9\u4E9B\u5185\u5BB9\uFF1A\u5982\u679C\u5B83\u628A\u6587\u672C\u8F6C\u53D1\u5230\u5176\u4ED6\u8BBE\u5907\u6216\u5728\u7EBF\u670D\u52A1\uFF0C\u5219\u4E0D\u5728\u6B64\u68C0\u67E5\u8303\u56F4\u5185\uFF0C\u8BF7\u81EA\u884C\u786E\u8BA4\u5176\u914D\u7F6E\u3002\u6B64\u6388\u6743\u4EC5\u7528\u4E8E\u5408\u6210\u3002"
+      ) : t(
         "Reading text and credentials go to the endpoint you configure, which may forward text to upstream providers. Requests, including previews, may cost money. No-training and zero data retention (ZDR) are NOT verified or enforced by this plugin for BYOK. Review the destination, service, intermediary and account policies yourself. This permission authorizes synthesis, not model training. Revoking permission cannot recall data already sent.",
         "\u6717\u8BFB\u6587\u672C\u53CA\u5BC6\u94A5\u5C06\u53D1\u9001\u5230\u4F60\u914D\u7F6E\u7684\u63A5\u53E3\uFF0C\u670D\u52A1\u53EF\u80FD\u7EE7\u7EED\u8F6C\u53D1\u6587\u672C\u7ED9\u4E0A\u6E38\u3002\u5305\u62EC\u8BD5\u542C\u5728\u5185\u7684\u8BF7\u6C42\u53EF\u80FD\u4EA7\u751F\u8D39\u7528\u3002\u5BF9\u4E8E BYOK\uFF0C\u63D2\u4EF6\u65E0\u6CD5\u6838\u5B9E\u6216\u5F3A\u5236\u201C\u4E0D\u7528\u4E8E\u8BAD\u7EC3\u201D\u548C\u201C\u96F6\u6570\u636E\u4FDD\u7559\uFF08ZDR\uFF09\u201D\uFF1B\u8BF7\u81EA\u884C\u6838\u5BF9\u76EE\u6807\u5730\u5740\u3001\u670D\u52A1\u5546\u3001\u4E2D\u8F6C\u670D\u52A1\u53CA\u8D26\u6237\u653F\u7B56\u3002\u6B64\u6388\u6743\u4EC5\u7528\u4E8E\u5408\u6210\uFF0C\u4E0D\u4EE3\u8868\u540C\u610F\u6A21\u578B\u8BAD\u7EC3\u3002\u64A4\u9500\u6388\u6743\u4E0D\u80FD\u6536\u56DE\u5DF2\u7ECF\u53D1\u9001\u7684\u6570\u636E\u3002"
       );
       const details = consentHost.createEl("details");
-      details.createEl("summary", { text: t("BYOK processing and billing risks", "BYOK \u6570\u636E\u5904\u7406\u4E0E\u8D39\u7528\u98CE\u9669") });
+      details.createEl("summary", { text: local ? t("What a local server receives", "\u672C\u673A\u670D\u52A1\u4F1A\u6536\u5230\u4EC0\u4E48") : t("BYOK processing and billing risks", "BYOK \u6570\u636E\u5904\u7406\u4E0E\u8D39\u7528\u98CE\u9669") });
       details.createEl("p", { text: riskText });
       const privacyLink = consentHost.createEl("button", {
         text: t("View general privacy information", "\u67E5\u770B\u901A\u7528\u9690\u79C1\u8BF4\u660E"),
@@ -43452,7 +43513,7 @@ var require_byok_settings = __commonJS({
           if (!value) return update({ consent: "" });
           showConsent(false);
           const current = find();
-          const error = getByokConfigurationError2(current, false) || credentialError(current);
+          const error = getByokConfigurationError2(current, false) || needsByokCredential2(current) && credentialError(current);
           if (error) {
             new Notice2(error, 1e4);
             return;
@@ -43460,7 +43521,7 @@ var require_byok_settings = __commonJS({
           const fingerprint = byokConsentFingerprint(current);
           new ByokConfirmModal(
             plugin,
-            t("Confirm BYOK privacy and billing risks", "\u786E\u8BA4 BYOK \u9690\u79C1\u4E0E\u8D39\u7528\u98CE\u9669"),
+            local ? t("Confirm the local speech server", "\u786E\u8BA4\u672C\u673A\u8BED\u97F3\u670D\u52A1") : t("Confirm BYOK privacy and billing risks", "\u786E\u8BA4 BYOK \u9690\u79C1\u4E0E\u8D39\u7528\u98CE\u9669"),
             `${current.endpoint}
 ${current.model} / ${current.voice}
 
@@ -43483,7 +43544,7 @@ ${riskText}`,
         const state = allowed ? t("Authorized for this configuration.", "\u5DF2\u6388\u6743\u6B64\u914D\u7F6E\u3002") : t("Not authorized. Complete the API configuration before enabling.", "\u5C1A\u672A\u6388\u6743\u3002\u8BF7\u5148\u5B8C\u5584\u63A5\u53E3\u914D\u7F6E\uFF0C\u518D\u5F00\u542F\u6388\u6743\u3002");
         consentSetting.setDesc(`${state}
 ${current?.endpoint || ""}
-${t("Online processing may incur charges; no-training and ZDR are not guaranteed.", "\u5728\u7EBF\u5904\u7406\u53EF\u80FD\u4EA7\u751F\u8D39\u7528\uFF1B\u4E0D\u4FDD\u8BC1\u4E0D\u7528\u4E8E\u8BAD\u7EC3\u6216 ZDR\u3002")}`);
+${local ? t("Text is sent only to this computer.", "\u6587\u672C\u53EA\u53D1\u9001\u5230\u672C\u673A\u3002") : t("Online processing may incur charges; no-training and ZDR are not guaranteed.", "\u5728\u7EBF\u5904\u7406\u53EF\u80FD\u4EA7\u751F\u8D39\u7528\uFF1B\u4E0D\u4FDD\u8BC1\u4E0D\u7528\u4E8E\u8BAD\u7EC3\u6216 ZDR\u3002")}`);
         const option = Array.from(profileDropdown.selectEl.options).find((item) => item.value === current?.id);
         if (option && current) option.textContent = profileLabel(current);
       };
@@ -44149,7 +44210,8 @@ var { BufferingHint, renderBufferingHint } = require_buffering_hint();
 var { kindFor, followState, resetFollowPause, toggleFollowing, updateFollowButton } = require_reading_follow();
 var { locateReading } = require_locate_reading();
 var { MIMO_ENDPOINT, MIMO_DEFAULTS, MIMO_VOICES, MIMO_MAX_CHUNK_CHARS, normalizeMimoSettings, buildMimoRequestBody, decodeMimoAudio } = require_mimo_tts();
-var { BYOK_DEFAULTS, normalizeByokSettings, getByokProfile, getByokConfigurationError, assertByokAuthorized, buildByokRequest, safeByokRequestError } = require_byok_tts();
+var { BYOK_DEFAULTS, normalizeByokSettings, getByokProfile, needsByokCredential, getByokConfigurationError, assertByokAuthorized, buildByokRequest, safeByokRequestError } = require_byok_tts();
+var { loopbackLookup } = require_local_speech_server();
 var { displayByokSettings } = require_byok_settings();
 var {
   MAX_EXPORTED_AUDIO_BYTES,
@@ -48575,7 +48637,7 @@ ${embed}
     }
     if (speechEngine === "byok-tts") {
       const profile = getByokProfile(this.settings);
-      const error = getByokConfigurationError(profile) || getRemoteCredentialConfigurationError(profile, this.vaultBasePath, this.app, "BYOK API");
+      const error = getByokConfigurationError(profile) || needsByokCredential(profile) && getRemoteCredentialConfigurationError(profile, this.vaultBasePath, this.app, "BYOK API");
       if (error) {
         new Notice(error, 1e4);
         return null;
@@ -50057,7 +50119,7 @@ ${embed}
       }
     }
   }
-  async requestRemoteAudioOnce({ endpoint, headers, body, outputPath, session, serviceLabel, expectedContentType, failureHint, decodeAudio, waitAttempt }) {
+  async requestRemoteAudioOnce({ endpoint, headers, body, outputPath, session, serviceLabel, expectedContentType, failureHint, decodeAudio, waitAttempt, loopback }) {
     await new Promise((resolve, reject) => {
       const wait = session.readingWait;
       let settled = false, gotResponse = false, closed = false, manualError = null;
@@ -50070,9 +50132,10 @@ ${embed}
         this.currentRequests.delete(request);
         callback(value);
       };
-      const request = https.request(endpoint, {
+      const request = (loopback ? require("http") : https).request(endpoint, {
         method: "POST",
-        headers
+        headers,
+        ...loopback ? { lookup: loopbackLookup } : {}
       }, (response) => {
         gotResponse = true;
         if (manualError || settled) {
@@ -50246,7 +50309,7 @@ ${embed}
   async runByokTts(inputPath, outputPath, session) {
     const profile = getByokProfile(session.synthesisSettings || this.settings);
     assertByokAuthorized(profile, this.settings);
-    const apiKey = profile.credentialSource === "obsidian-secret" ? await this.readObsidianSecret(profile.secretName, "BYOK API") : await this.readSecretFileOutsideVault(profile.keyPath, "BYOK API");
+    const apiKey = !needsByokCredential(profile) ? "" : profile.credentialSource === "obsidian-secret" ? await this.readObsidianSecret(profile.secretName, "BYOK API") : await this.readSecretFileOutsideVault(profile.keyPath, "BYOK API");
     const text = await fs.promises.readFile(inputPath, "utf8");
     assertByokAuthorized(profile, this.settings);
     if (!this.isActive(session)) throw new Error("Reading stopped.");
@@ -50282,7 +50345,7 @@ ${embed}
         }
       });
     } catch (error) {
-      throw safeByokRequestError(error);
+      throw safeByokRequestError(error, profile);
     }
   }
   async runMimoTts(inputPath, outputPath, session, partKey) {

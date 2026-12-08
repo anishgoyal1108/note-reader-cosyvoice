@@ -3,6 +3,7 @@
 const { createHash, randomUUID } = require('crypto');
 const { extractMp3Frames } = require('./audio-export');
 const { REALTIME_ENDPOINT, REALTIME_MODEL, realtimeConfigurationError } = require('./openai-speech-policy');
+const { LOCAL_SPEECH_PROVIDER, isLoopbackHostname } = require('./local-speech-server');
 
 const BYOK_DEFAULTS = { byokProfiles: [], byokActiveProfileId: '' };
 const BYOK_PROVIDERS = {
@@ -10,6 +11,7 @@ const BYOK_PROVIDERS = {
   'openai-compatible': { name: 'OpenAI-compatible', endpoint: 'https://api.openai.com/v1/audio/speech', model: 'gpt-4o-mini-tts', voice: 'coral', docs: 'https://developers.openai.com/api/docs/guides/text-to-speech' },
   elevenlabs: { name: 'ElevenLabs', endpoint: 'https://api.elevenlabs.io/v1/text-to-speech', model: 'eleven_multilingual_v2', voice: '', docs: 'https://elevenlabs.io/docs/api-reference/text-to-speech/convert' },
   minimax: { name: 'MiniMax', endpoint: 'https://api.minimax.io/v1/t2a_v2', model: 'speech-2.8-hd', voice: '', docs: 'https://platform.minimax.io/docs/api-reference/speech-t2a-http' },
+  [LOCAL_SPEECH_PROVIDER]: { name: 'Local server (OpenAI-compatible)', endpoint: 'http://127.0.0.1:8880/v1/audio/speech', model: 'kokoro', voice: 'af_bella' },
 };
 const MAX_BYOK_PROFILES = 20;
 const clean = (value, max = 256) => typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -59,7 +61,25 @@ function getByokProfile(settings) {
   return settings?.byokProfiles?.find(profile => profile.id === settings.byokActiveProfileId) || null;
 }
 
+function isLocalByokProfile(profile) {
+  return profile?.provider === LOCAL_SPEECH_PROVIDER;
+}
+
+// A local server may run without a key; every other type needs one.
+function needsByokCredential(profile) {
+  return !isLocalByokProfile(profile) || Boolean(profile.credentialSource === 'key-file' ? profile.keyPath : profile.secretName);
+}
+
+function validateLocalEndpoint(profile) {
+  const invalid = () => byokError('A local server address must be http:// on localhost, 127.0.0.1 or [::1], without embedded credentials, query parameters or fragments. / 本机服务地址须为 http://，主机为 localhost、127.0.0.1 或 [::1]，不能含密钥、查询参数或片段。');
+  let url;
+  try { url = new URL(profile.endpoint); } catch { throw invalid(); }
+  if (url.protocol !== 'http:' || !isLoopbackHostname(url.hostname) || url.username || url.password || url.search || url.hash || /[\s\\]/.test(profile.endpoint)) throw invalid();
+  return url.href;
+}
+
 function validateByokEndpoint(profile) {
+  if (isLocalByokProfile(profile)) return validateLocalEndpoint(profile);
   let url;
   try { url = new URL(profile.endpoint); } catch { throw byokError('Enter a complete HTTPS speech endpoint. / 请填写完整 HTTPS 语音接口地址。'); }
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || /[\s\\]/.test(profile.endpoint)) {
@@ -150,7 +170,8 @@ function buildByokRequest(profile, text, apiKey) {
   if (profile?.provider === 'openai-realtime') throw byokError('Use the separate Realtime transport. / 请使用独立的 Realtime 连接。');
   const error = getByokConfigurationError(profile);
   if (error) throw byokError(error.replace(/^BYOK: /, ''));
-  if (typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey)) throw byokError('Invalid API credential. / API 密钥无效。');
+  const keyless = !needsByokCredential(profile);
+  if (keyless ? apiKey !== '' : typeof apiKey !== 'string' || !apiKey.trim() || /[\r\n]/.test(apiKey)) throw byokError('Invalid API credential. / API 密钥无效。');
   if (typeof text !== 'string' || !text.trim() || text.length > profile.chunkLimit) throw byokError('Empty text or segment exceeds the profile limit. / 文本为空或超出当前配置的分段上限。');
   let endpoint = validateByokEndpoint(profile);
   const headers = { 'Content-Type': 'application/json', Accept: profile.provider === 'minimax' ? 'application/json' : 'audio/mpeg' };
@@ -160,27 +181,28 @@ function buildByokRequest(profile, text, apiKey) {
     headers['xi-api-key'] = apiKey;
     body = { text, model_id: profile.model };
   } else {
-    headers.Authorization = `Bearer ${apiKey}`;
+    if (!keyless) headers.Authorization = `Bearer ${apiKey}`;
     body = profile.provider === 'minimax'
       ? { model: profile.model, text, stream: false, voice_setting: { voice_id: profile.voice, speed: 1 }, audio_setting: { format: 'mp3', sample_rate: 32000, bitrate: 128000, channel: 1 }, output_format: 'hex' }
       : { model: profile.model, input: text, voice: profile.voice, response_format: 'mp3', speed: 1 };
   }
   return { endpoint, headers, body: JSON.stringify(body), serviceLabel: 'BYOK TTS',
     decodeAudio: profile.provider === 'minimax' ? decodeMinimaxAudio : decodeByokMp3,
-    retryTemporaryFailures: false };
+    retryTemporaryFailures: false, loopback: isLocalByokProfile(profile) };
 }
 
-function safeByokRequestError(error) {
+function safeByokRequestError(error, profile) {
   if (error?.byokSafe || error?.realtimeSafe) return error;
   const status = Number(error?.statusCode);
   const detail = status === 401 || status === 403 ? 'Check the API key and account permissions. / 请检查密钥和账户权限。'
     : status === 402 ? 'Insufficient balance or billing quota. / 余额不足或计费额度已用尽。'
       : status === 429 ? 'Rate or quota limit reached. / 请求频率或额度超限。'
         : status >= 300 && status < 400 ? 'Redirects are not followed; check the endpoint. / 不会跟随重定向，请检查接口地址。'
-          : 'Check connectivity, HTTPS endpoint, speech model, voice and account. / 请检查网络、HTTPS 接口、语音模型、音色和账户。';
+          : isLocalByokProfile(profile) ? 'Check that the local speech server is running and that its address, model and voice are correct. / 请确认本机语音服务已启动，并检查地址、模型和音色。'
+            : 'Check connectivity, HTTPS endpoint, speech model, voice and account. / 请检查网络、HTTPS 接口、语音模型、音色和账户。';
   return byokError(`${Number.isInteger(status) && status >= 100 && status <= 599 ? `HTTP ${status}. ` : ''}${detail} No automatic retry. / 未自动重试。`);
 }
 
 module.exports = { BYOK_DEFAULTS, BYOK_PROVIDERS, MAX_BYOK_PROFILES, createByokProfile, normalizeByokSettings,
-  getByokProfile, validateByokEndpoint, byokConsentFingerprint, hasByokConsent, getByokConfigurationError,
+  getByokProfile, isLocalByokProfile, needsByokCredential, validateByokEndpoint, byokConsentFingerprint, hasByokConsent, getByokConfigurationError,
   updateByokProfile, assertByokAuthorized, buildByokRequest, decodeByokMp3, decodeMinimaxAudio, safeByokRequestError };

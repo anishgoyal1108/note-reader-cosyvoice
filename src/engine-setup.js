@@ -90,6 +90,7 @@ function previewError(error, chinese) {
   const text = String(error?.message || error || '');
   const t = (en, zh) => chinese ? zh : en;
   if (/configuration incomplete/i.test(text)) return t('Configuration incomplete. Check the authorization, required fields and API secret.', '配置尚未完成，请检查在线授权、必填项和 API 秘密。');
+  if (/local speech server/i.test(text)) return t('Check that the local speech server is running and that its address, model and voice are correct.', '请确认本机语音服务已启动，并检查地址、模型和音色。');
   if (/consent|permission|授权|允许.*处理/i.test(text)) return t('Allow online processing for this configuration before testing.', '请先允许当前配置进行在线处理，再测试。');
   if (/secret|credential|key|401|密钥|秘密/i.test(text)) return t('Check the selected API secret and its validity.', '请检查所选 API 秘密及密钥是否有效。');
   if (/429|quota|balance|credit|额度|余额/i.test(text)) return t('Check account balance or request limits, then try again later.', '请检查账号余额或请求限额，稍后再试。');

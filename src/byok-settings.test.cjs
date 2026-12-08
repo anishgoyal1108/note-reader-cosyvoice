@@ -184,3 +184,39 @@ test('consent is kept when the toggle reports programmatic changes, as Obsidian\
     assert.equal(plugin.settings.byokProfiles[0].consent, '');
   } finally { Setting.prototype.addToggle = addToggle; dom.window.close(); }
 });
+
+test('a local server profile says where text goes, needs no key and still requires consent', async () => {
+  const { dom, plugin, row, modals, rows } = setup();
+  const profile = () => plugin.settings.byokProfiles[0];
+  try {
+    await row('API type').change('openai-local');
+    assert.equal(profile().endpoint, 'http://127.0.0.1:8880/v1/audio/speech');
+    assert.equal(profile().secretName, ''); assert.equal(profile().consent, '');
+    assert.match(row('Speech server on this computer').descEl.textContent, /nowhere else/);
+    assert.equal(row('Speech endpoint').controlEl.querySelector('input').placeholder, 'http://127.0.0.1:8880/v1/audio/speech');
+    const consent = row('Allow this configuration to process text');
+    const details = consent.settingEl.parentElement.querySelector('details');
+    assert.match(consent.descEl.textContent, /Text is sent only to this computer/);
+    assert.match(details.textContent, /What a local server receives/);
+    assert.doesNotMatch(details.textContent, /billing|may cost money/);
+    assert.equal(plugin.getSpeechConfiguration(), null);
+
+    await row('Speech endpoint').change('http://192.168.1.20:8880/v1/audio/speech');
+    const dialogs = modals.length;
+    consent.change(true);
+    assert.equal(modals.length, dialogs); assert.equal(profile().consent, '');
+
+    await row('Speech endpoint').change('http://localhost:8880/v1/audio/speech');
+    consent.change(true);
+    assert.match(modals.at(-1).contentEl.textContent, /Confirm the local speech server/);
+    assert.match(modals.at(-1).contentEl.textContent, /http:\/\/localhost:8880\/v1\/audio\/speech/);
+    assert.match(modals.at(-1).contentEl.textContent, /the plugin sends them nowhere else/);
+    await rows.at(-1).click();
+    assert.ok(hasByokConsent(profile()));
+    assert.equal(plugin.getSpeechConfiguration().byokProfile.provider, 'openai-local');
+
+    await row('API type').change('openai-compatible');
+    assert.equal(profile().endpoint, 'https://api.openai.com/v1/audio/speech'); assert.equal(profile().consent, '');
+    assert.match(row('Allow this configuration to process text').descEl.textContent, /Online processing may incur charges/);
+  } finally { dom.window.close(); }
+});
