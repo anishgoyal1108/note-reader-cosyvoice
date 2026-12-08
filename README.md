@@ -1,3 +1,21 @@
+## This fork
+
+This branch is upstream 1.8.5 plus one thing: the plugin can read through a speech server on the same computer, such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI). Upstream accepts HTTPS addresses only. The new **Local server (OpenAI-compatible)** API type accepts plain `http://` on `localhost`, `127.0.0.1` and `[::1]` and nothing else, so the text stays on the machine. It is offered upstream as [pull request #2](https://github.com/laginae/note-reader-cosyvoice/pull/2), which also carries a fix for the consent switch not staying on in Obsidian 1.15.
+
+![A PDF being read through a local Kokoro server, with the passage being spoken highlighted](docs/images/fork-reading-a-pdf.png)
+
+To install, copy `main.js`, `manifest.json` and `styles.css` from this branch into `.obsidian/plugins/note-reader-cosyvoice/` in your vault and reload Obsidian. The version is still 1.8.5, so Obsidian will replace it with upstream's next release when you update plugins.
+
+To use it, start the server (for Kokoro-FastAPI: `docker run -p 8880:8880 ghcr.io/remsky/kokoro-fastapi-cpu:latest`). In the plugin's settings choose **Online speech**, then **Other APIs (BYOK)**, add a profile and set its API type to **Local server (OpenAI-compatible)**. The address, model and voice are prefilled for Kokoro-FastAPI, and an API key is optional. Turn on **Allow this configuration to process text** and press **Test voice**.
+
+<img src="docs/images/fork-local-server-settings.png" alt="The local server profile in the plugin's settings" width="520">
+
+To build it yourself: `npm ci --ignore-scripts --allow-git=root && npm test`. The lockfile pins one dependency to a git commit, which npm 12 refuses without that flag. One test, `src/engine-setup.test.cjs:13`, fails on Linux here and on upstream's `main`, because it expects the System speech option.
+
+Upstream's README follows.
+
+---
+
 <img src="docs/images/cozy-cat.png" alt="Cozy Read Aloud: a cat listening with headphones and an open book" width="88" align="right">
 
 # Cozy Read Aloud
